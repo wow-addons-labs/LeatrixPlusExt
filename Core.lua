@@ -505,15 +505,7 @@ end
 -- 读取当前值：怀旧客户端是全局 GetCVar，8.x 之后部分客户端只留 C_CVar.GetCVar。
 -- 部分客户端会把返回值标成机密值，tostring / 比较都会报错，这里一律按「读不到」处理。
 local function SafeToString(value)
-    if type(issecretvalue) == "function" then
-        local ok, secret = pcall(issecretvalue, value)
-        if ok and secret then return nil end
-    end
-    local okNil, isNil = pcall(function() return value == nil end)
-    if not okNil or isNil then return nil end
-    local ok, text = pcall(tostring, value)
-    if ok and text ~= nil then return text end
-    return nil
+    return ns.Utils.ToText(value)
 end
 
 local function GetCVarValue(cvar)
@@ -1012,7 +1004,7 @@ local function ResetAllSettings()
         SetModuleValue(module, module.default)
     end
 
-    print("|cff66ccffLeatrixPlusExt|r 的所有设置已恢复默认值。")
+    ns.Print("的所有设置已恢复默认值。")
 end
 
 -- 恢复默认后重载一次界面，让 CVar、布局和各功能都按新设置重新初始化
@@ -1025,23 +1017,14 @@ end
 local RESET_POPUP = "LEATRIXPLUSEXT_RESET_ALL"
 
 local function ShowResetConfirm()
-    if type(StaticPopupDialogs) == "table" and type(StaticPopup_Show) == "function" then
-        StaticPopupDialogs[RESET_POPUP] = {
-            text = "LeatrixPlusExt 的所有设置将恢复默认值。\n\n确认后界面会重新加载（reload）一次。",
-            button1 = "恢复并重载",
-            button2 = "取消",
-            OnAccept = ResetAndReload,
-            timeout = 0,
-            whileDead = true,
-            hideOnEscape = true,
-            preferredIndex = 3,
-        }
-        StaticPopup_Show(RESET_POPUP)
+    if ns.Utils.Confirm(RESET_POPUP,
+        "LeatrixPlusExt 的所有设置将恢复默认值。\n\n确认后界面会重新加载（reload）一次。",
+        ResetAndReload, { button1 = "恢复并重载", button2 = "取消" }) then
         return
     end
 
     -- 极少数客户端没有 StaticPopup：退回 /lpext reset confirm
-    print("|cff66ccffLeatrixPlusExt|r 游戏不支持确认弹窗。"
+    ns.Print("游戏不支持确认弹窗。"
         .. "输入 /lpext reset confirm 确认恢复 LeatrixPlusExt 的所有设置并重载。")
 end
 
@@ -1104,7 +1087,7 @@ local MODULE_GROUPS = {
         { "任务",       { "questFocusOnKill", "quest2RareScanner", "nameplateQuestProgress",
                           "questItemCleanup" } },
         { "组队",       { "lfgWhere", "lfgFilter" } },
-        { "拾取与物品", { "speedyAutoLoot", "alreadyKnown", "showItemLevel",
+        { "拾取与物品", { "speedyAutoLoot", "autoOpen", "alreadyKnown", "showItemLevel",
                           "groupLootCounts", "bulkBuy" } },
     },
     B = {
@@ -1112,7 +1095,8 @@ local MODULE_GROUPS = {
                           "worldTextScale", "quickMark" } },
         -- 条目数为奇数的组放最后，空出来的格子落在底部，不会卡在中间
         { "界面",       { "hideSystemTotemBar", "showPlayerSpeed", "autoRankReplace",
-                          "showEnvironment", "debugEnabled" } },
+                          "showEnvironment", "chatTarget", "debugEnabled" } },
+        { "专业",       { "profCooldowns" } },
     },
 }
 
@@ -1532,7 +1516,7 @@ local function TryInitialize(allowFallback)
         panel = targetPanel
         extensionReady = true
         ApplySystemTotemBar()
-        print("|cff66ccffLeatrixPlusExt|r 已就绪：左侧菜单「扩展功能A*」「扩展功能B*」，或输入 /lpext 打开。")
+        ns.Print("已就绪：左侧菜单「扩展功能A*」「扩展功能B*」，或输入 /lpext 打开。")
         return true
     end
 
@@ -1566,7 +1550,7 @@ local function OpenExtension()
     end
     if not (extensionReady and extensionPage) then
         print("|cffff3333LeatrixPlusExt|r 扩展页尚未就绪，请确认 Leatrix Plus 已启用。")
-        print("|cff66ccffLeatrixPlusExt|r 输入 /lpext diag 查看诊断。")
+        ns.Print("输入 /lpext diag 查看诊断。")
         return
     end
     ShowMainPanel()
@@ -2030,7 +2014,7 @@ frame:SetScript("OnEvent", function(_, event, addon)
                 else
                     print("|cffff3333LeatrixPlusExt|r 未检测到 Leatrix Plus，也无法创建独立窗口。")
                 end
-                print("|cff66ccffLeatrixPlusExt|r 输入 /lpext diag 查看诊断。")
+                ns.Print("输入 /lpext diag 查看诊断。")
             end
         end)
         C_Timer.After(1, ApplySystemTotemBar)
@@ -2059,7 +2043,7 @@ SlashCmdList["LEATRIXPLUSEXT"] = function(message)
                 local lines = ns.DiagnoseLFGWhere()
                 ShowDiagnosticWindow("LeatrixPlusExt 组队位置诊断", table.concat(lines or {}, "\n"))
             else
-                print("|cff66ccffLeatrixPlusExt|r 寻求组队位置模块还没有加载。")
+                ns.Print("寻求组队位置模块还没有加载。")
             end
         elseif module == "lfgfilter" then
             -- 寻求组队筛选的布局/状态诊断（先打开寻求组队浏览页）
@@ -2067,7 +2051,7 @@ SlashCmdList["LEATRIXPLUSEXT"] = function(message)
                 local lines = ns.DiagnoseLFGFilter()
                 ShowDiagnosticWindow("LeatrixPlusExt 组队筛选诊断", table.concat(lines or {}, "\n"))
             else
-                print("|cff66ccffLeatrixPlusExt|r 寻求组队筛选模块还没有加载。")
+                ns.Print("寻求组队筛选模块还没有加载。")
             end
         elseif module == "lfgacts" then
             -- 列出全部组队活动，标注哪些还没进副本所在地对照表
@@ -2075,7 +2059,7 @@ SlashCmdList["LEATRIXPLUSEXT"] = function(message)
                 local lines = ns.ListLFGActivities()
                 ShowDiagnosticWindow("LeatrixPlusExt 组队活动列表", table.concat(lines or {}, "\n"))
             else
-                print("|cff66ccffLeatrixPlusExt|r 寻求组队位置模块还没有加载。")
+                ns.Print("寻求组队位置模块还没有加载。")
             end
         elseif module == "questitemcleanup" then
             if type(ns.DiagnoseQuestItemCleanup) == "function" then
@@ -2083,7 +2067,7 @@ SlashCmdList["LEATRIXPLUSEXT"] = function(message)
                 ShowDiagnosticWindow("LeatrixPlusExt 任务物品标记诊断",
                     table.concat(lines or {}, "\n"))
             else
-                print("|cff66ccffLeatrixPlusExt|r 标记多余的任务物品模块还没有加载。")
+                ns.Print("标记多余的任务物品模块还没有加载。")
             end
         elseif module == "questfocus" then
             -- 自动设置任务焦点的状态诊断
@@ -2091,7 +2075,7 @@ SlashCmdList["LEATRIXPLUSEXT"] = function(message)
                 local lines = ns.DiagnoseQuestFocus()
                 ShowDiagnosticWindow("LeatrixPlusExt 任务焦点诊断", table.concat(lines or {}, "\n"))
             else
-                print("|cff66ccffLeatrixPlusExt|r 任务焦点模块还没有加载。")
+                ns.Print("任务焦点模块还没有加载。")
             end
         elseif module == "q2rs" then
             -- 任务 NPC 加入 RareScanner 的状态诊断
@@ -2099,10 +2083,10 @@ SlashCmdList["LEATRIXPLUSEXT"] = function(message)
                 local lines = ns.DiagnoseQuest2RareScanner()
                 ShowDiagnosticWindow("LeatrixPlusExt 任务 NPC 追踪诊断", table.concat(lines or {}, "\n"))
             else
-                print("|cff66ccffLeatrixPlusExt|r 任务 NPC 加入 RareScanner 模块还没有加载。")
+                ns.Print("任务 NPC 加入 RareScanner 模块还没有加载。")
             end
         else
-            print("|cff66ccffLeatrixPlusExt|r 未知诊断模块：" .. tostring(module)
+            ns.Print("未知诊断模块：" .. tostring(module)
                 .. "（可用：layout / lfg / lfgfilter / lfgacts / questfocus / q2rs / questitemcleanup / minimap）")
         end
         return
@@ -2120,9 +2104,9 @@ SlashCmdList["LEATRIXPLUSEXT"] = function(message)
         end
         SetDebugEntryVisible(visible)
         if visible then
-            print("|cff66ccffLeatrixPlusExt|r 调试控制台入口已显示。")
+            ns.Print("调试控制台入口已显示。")
         else
-            print("|cff66ccffLeatrixPlusExt|r 调试控制台入口已隐藏。输入 /lpext console 可重新显示。")
+            ns.Print("调试控制台入口已隐藏。输入 /lpext console 可重新显示。")
         end
         return
     end
@@ -2142,7 +2126,27 @@ SlashCmdList["LEATRIXPLUSEXT"] = function(message)
         if type(ns.Q2RSCommand) == "function" then
             ns.Q2RSCommand(argument)
         else
-            print("|cff66ccffLeatrixPlusExt|r 任务 NPC 加入 RareScanner 模块还没有加载。")
+            ns.Print("任务 NPC 加入 RareScanner 模块还没有加载。")
+        end
+        return
+    end
+
+    -- /lpext autoopen [status|ignore|unignore|list|resetignore]：自动开箱的帮助/状态/忽略列表维护
+    if command == "autoopen" then
+        if type(ns.AutoOpenCommand) == "function" then
+            ns.AutoOpenCommand(argument)
+        else
+            ns.Print("自动开箱模块还没有加载。")
+        end
+        return
+    end
+
+    -- /lpext cd [list|forget 角色名]：专业冷却监控的列表和记录维护
+    if command == "cd" then
+        if type(ns.ProfCooldownsCommand) == "function" then
+            ns.ProfCooldownsCommand(argument)
+        else
+            ns.Print("专业冷却监控模块还没有加载。")
         end
         return
     end

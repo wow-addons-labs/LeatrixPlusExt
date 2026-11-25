@@ -39,23 +39,13 @@ local function IsEnabled()
     return value and true or false
 end
 
-local function GetOptions()
-    local options = DB.questFocusOptions
-    if type(options) ~= "table" then
-        options = {}
-        DB.questFocusOptions = options
-    end
-    return options
-end
-
+local Options = NS.Options("questFocusOptions", OPTION_DEFAULTS)
+local function GetOptions() return Options.Store() end
 local function GetOption(key)
-    local value = GetOptions()[key]
-    if value == nil then return OPTION_DEFAULTS[key] end
-    return value and true or false
+    return Options.Get(key) and true or false
 end
-
 local function SetOption(key, value)
-    GetOptions()[key] = value and true or false
+    Options.Set(key, value and true or false)
 end
 
 -- 机密值（聊天锁定等）读不了就当作没有；接口本身报错时按可读处理

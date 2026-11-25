@@ -28,18 +28,23 @@ local GetQuestCombatNpcIDs = Data.GetQuestCombatNpcIDs
 local GetQuestAddableNpcGroups = Data.GetQuestAddableNpcGroups
 
 local DEFAULT = true
+local DEFAULT_WOWHEAD = true
 local DEFAULT_MINIMAP_ANGLE = 225
 
-local PREFIX = "|cff66ccffLeatrixPlusExt|r "
-
-local function Print(msg)
-    print(PREFIX .. tostring(msg))
-end
+local Print = NS.Print
 
 local function IsEnabled()
     local value = DB.quest2RareScanner
     if value == nil then
         return DEFAULT
+    end
+    return value and true or false
+end
+
+local function IsWowheadEnabled()
+    local value = DB.questWowhead
+    if value == nil then
+        return DEFAULT_WOWHEAD
     end
     return value and true or false
 end
@@ -956,6 +961,7 @@ end
 
 local questLogButton
 local questLogDialog
+local wowheadButton
 local questLogHooked = false
 
 local function GetQuestLogDetailsFrame()
@@ -1461,68 +1467,252 @@ local function CreateQuestLogButton()
     return button
 end
 
+-- ---------------------------------------------------------------------------
+-- Wowhead 链接（任务页面左侧入口）
+-- ---------------------------------------------------------------------------
+
+-- Forever 客户端走 wowhead.com/forever，按游戏语言加语言子路径（与 Leatrix Plus 一致）
+local function WowheadBase()
+    local locale = GetLocale() or "enUS"
+    local path = "wowhead.com/forever"
+    if locale == "deDE" then path = "wowhead.com/forever/de"
+    elseif locale == "esMX" then path = "wowhead.com/forever/mx"
+    elseif locale == "esES" then path = "wowhead.com/forever/es"
+    elseif locale == "frFR" then path = "wowhead.com/forever/fr"
+    elseif locale == "itIT" then path = "wowhead.com/forever/it"
+    elseif locale == "ptBR" then path = "wowhead.com/forever/pt"
+    elseif locale == "ruRU" then path = "wowhead.com/forever/ru"
+    elseif locale == "koKR" then path = "wowhead.com/forever/ko"
+    elseif locale == "zhCN" then path = "wowhead.com/forever/cn"
+    elseif locale == "zhTW" then path = "wowhead.com/forever/tw"
+    end
+    return "https://" .. path
+end
+
+local function QuestWowheadURL(questID)
+    return WowheadBase() .. "/quest=" .. tostring(questID)
+end
+
+local wowheadLinkFrame
+
+local function ShowWowheadLinkWindow(questID)
+    questID = tonumber(questID)
+    if not questID then return end
+    local url = QuestWowheadURL(questID)
+
+    if not wowheadLinkFrame then
+        local f = CreateFrame("Frame", "LeatrixPlusExtQ2RSWowheadLinkFrame", UIParent, "BackdropTemplate")
+        f:SetSize(360, 90)
+        f:SetPoint("CENTER")
+        f:SetFrameStrata("DIALOG")
+        f:SetClampedToScreen(true)
+        f:SetMovable(true)
+        f:EnableMouse(true)
+        f:RegisterForDrag("LeftButton")
+        f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+        f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+        f:SetBackdrop({
+            bgFile = "Interface\\Buttons\\WHITE8X8",
+            edgeFile = "Interface\\Buttons\\WHITE8X8",
+            edgeSize = 1,
+        })
+        f:SetBackdropColor(0, 0, 0, 0.96)
+        f:SetBackdropBorderColor(0.4, 0.8, 1, 0.9)
+
+        local heading = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+        heading:SetPoint("TOP", 0, -8)
+        heading:SetText(L.WOWHEAD_WINDOW_TITLE or "Wowhead 任务链接")
+
+        local edit = CreateFrame("EditBox", nil, f, "InputBoxTemplate")
+        edit:SetAutoFocus(false)
+        edit:SetPoint("TOPLEFT", 12, -28)
+        edit:SetPoint("TOPRIGHT", -12, -28)
+        edit:SetHeight(22)
+        edit:SetMaxLetters(0)
+        pcall(edit.SetFontObject, edit, GameFontNormal)
+        edit:SetTextColor(1, 1, 1)
+        edit:SetScript("OnEscapePressed", function() f:Hide() end)
+        edit:SetScript("OnEnterPressed", function() f:Hide() end)
+        f.edit = edit
+
+        local copy = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+        copy:SetSize(110, 22)
+        copy:SetPoint("BOTTOMLEFT", 12, 10)
+        copy:SetText(L.WOWHEAD_COPY or "复制（Ctrl+C）")
+        copy:SetScript("OnClick", function()
+            edit:SetFocus()
+            edit:HighlightText()
+        end)
+
+        local close = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+        close:SetSize(70, 22)
+        close:SetPoint("BOTTOMRIGHT", -12, 10)
+        close:SetText(L.WOWHEAD_CLOSE or "关闭")
+        close:SetScript("OnClick", function() f:Hide() end)
+
+        if UISpecialFrames then
+            local name = f:GetName()
+            if name then
+                local exists = false
+                for _, v in ipairs(UISpecialFrames) do
+                    if v == name then exists = true; break end
+                end
+                if not exists then table.insert(UISpecialFrames, name) end
+            end
+        end
+
+        f:Hide()
+        wowheadLinkFrame = f
+    end
+
+    wowheadLinkFrame.edit:SetText(url)
+    wowheadLinkFrame.edit:SetCursorPosition(0)
+    wowheadLinkFrame:Show()
+    wowheadLinkFrame:Raise()
+    -- 自动聚焦并全选，用户直接按 Ctrl+C 即可复制
+    wowheadLinkFrame.edit:SetFocus()
+    wowheadLinkFrame.edit:HighlightText()
+end
+
+local function CreateWowheadButton()
+    if wowheadButton then return wowheadButton end
+    local details = GetQuestLogDetailsFrame()
+    if not details then return nil end
+
+    local button = CreateFrame("Button", "LeatrixPlusExtQ2RSWowheadButton", details)
+    button:SetSize(30, 30)
+    -- 和右上角「加入 RareScanner」骷髅头按钮并排：放在它左边，留 4px 间距
+    button:SetPoint("TOPRIGHT", details, "TOPRIGHT", -40, -6)
+    button:SetFrameLevel(details:GetFrameLevel() + 20)
+
+    local label = button:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    label:SetText("W")
+    label:SetTextColor(1, 0.78, 0.16)
+    label:SetPoint("CENTER", 0, 0)
+    button.label = label
+
+    button:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+    local highlight = button:GetHighlightTexture()
+    if highlight then
+        highlight:ClearAllPoints()
+        highlight:SetPoint("CENTER", 0, 0)
+        highlight:SetSize(30, 30)
+    end
+
+    button:RegisterForClicks("LeftButtonUp")
+    button:Hide()
+
+    button:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:AddLine(L.WOWHEAD_BUTTON or "Wowhead", 1, 0.78, 0.16)
+        GameTooltip:AddLine(L.WOWHEAD_TOOLTIP or "点击复制 Wowhead 任务链接", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    button:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    button:SetScript("OnClick", function(self)
+        local questID = GetSelectedQuestID() or self.questID
+        if questID then
+            ShowWowheadLinkWindow(questID)
+        end
+    end)
+
+    wowheadButton = button
+    return button
+end
+
+local function UpdateWowheadButton(forcedQuestID)
+    if not IsWowheadEnabled() then
+        if wowheadButton then wowheadButton:Hide() end
+        return
+    end
+    if not wowheadButton then return end
+
+    local questID = tonumber(forcedQuestID) or GetSelectedQuestID()
+    if not questID then
+        wowheadButton:Hide()
+        return
+    end
+    if not (C_QuestLog and C_QuestLog.IsOnQuest and C_QuestLog.IsOnQuest(questID)) then
+        wowheadButton:Hide()
+        return
+    end
+
+    wowheadButton.questID = questID
+    wowheadButton:Show()
+end
+
+local function UpdateQuestLogButtons(forcedQuestID)
+    UpdateQuestLogButton(forcedQuestID)
+    UpdateWowheadButton(forcedQuestID)
+end
+
 local function InitializeQuestLogButton()
-    if not IsEnabled() then
+    if not IsEnabled() and not IsWowheadEnabled() then
         return
     end
 
     if questLogHooked then
-        UpdateQuestLogButton()
+        UpdateQuestLogButtons()
         return
     end
 
     if not GetQuestLogDetailsFrame() then
         return
     end
-    if not CreateQuestLogButton() then
+    if IsEnabled() and not CreateQuestLogButton() then
         return
+    end
+    if IsWowheadEnabled() then
+        CreateWowheadButton()
     end
 
     questLogHooked = true
 
     if _G.QuestInfo_Display then
         pcall(hooksecurefunc, "QuestInfo_Display", function()
-            C_Timer.After(0, UpdateQuestLogButton)
-            C_Timer.After(0.1, UpdateQuestLogButton)
+            C_Timer.After(0, UpdateQuestLogButtons)
+            C_Timer.After(0.1, UpdateQuestLogButtons)
         end)
     end
     if _G.QuestMapFrame_ShowQuestDetails then
         pcall(hooksecurefunc, "QuestMapFrame_ShowQuestDetails", function(questID)
             C_Timer.After(0, function()
-                UpdateQuestLogButton(questID)
+                UpdateQuestLogButtons(questID)
             end)
             C_Timer.After(0.1, function()
-                UpdateQuestLogButton(questID)
+                UpdateQuestLogButtons(questID)
             end)
         end)
     end
     if C_QuestLog and C_QuestLog.SetSelectedQuest then
         pcall(hooksecurefunc, C_QuestLog, "SetSelectedQuest", function()
-            C_Timer.After(0, UpdateQuestLogButton)
-            C_Timer.After(0.1, UpdateQuestLogButton)
+            C_Timer.After(0, UpdateQuestLogButtons)
+            C_Timer.After(0.1, UpdateQuestLogButtons)
         end)
     end
     if QuestMapFrame and QuestMapFrame.HookScript then
         QuestMapFrame:HookScript("OnShow", function()
-            C_Timer.After(0, UpdateQuestLogButton)
+            C_Timer.After(0, UpdateQuestLogButtons)
         end)
     end
 
     local details = GetQuestLogDetailsFrame()
     if details and details.HookScript then
         details:HookScript("OnShow", function()
-            C_Timer.After(0, UpdateQuestLogButton)
+            C_Timer.After(0, UpdateQuestLogButtons)
         end)
     end
 
-    UpdateQuestLogButton()
+    UpdateQuestLogButtons()
 end
 
 local questLogInitErrorShown = false
 local questLogUpdateErrorShown = false
 
 local function SafeInitializeQuestLogButton()
-    if not IsEnabled() then
+    if not IsEnabled() and not IsWowheadEnabled() then
         return
     end
 
@@ -1537,19 +1727,36 @@ local function SafeInitializeQuestLogButton()
 end
 
 local function SafeUpdateQuestLogButton(questID)
-    if not IsEnabled() then
+    if not IsEnabled() and not IsWowheadEnabled() then
         if questLogButton then
             questLogButton:Hide()
+        end
+        if wowheadButton then
+            wowheadButton:Hide()
         end
         return
     end
 
-    local ok, err = pcall(UpdateQuestLogButton, questID)
-    if not ok and not questLogUpdateErrorShown then
-        questLogUpdateErrorShown = true
-        Print("任务日志按钮未能刷新，请 /reload 后重试。")
-        if NS.AppendDebugLine then
-            NS.AppendDebugLine("Q2RS 任务日志按钮刷新失败：" .. tostring(err))
+    if IsEnabled() then
+        local ok, err = pcall(UpdateQuestLogButton, questID)
+        if not ok and not questLogUpdateErrorShown then
+            questLogUpdateErrorShown = true
+            Print("任务日志按钮未能刷新，请 /reload 后重试。")
+            if NS.AppendDebugLine then
+                NS.AppendDebugLine("Q2RS 任务日志按钮刷新失败：" .. tostring(err))
+            end
+        end
+    else
+        if questLogButton then
+            questLogButton:Hide()
+        end
+    end
+
+    if IsWowheadEnabled() then
+        pcall(UpdateWowheadButton, questID)
+    else
+        if wowheadButton then
+            wowheadButton:Hide()
         end
     end
 end
@@ -2049,7 +2256,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1)
         end
 
         ProcessAllGroups()
-        UpdateQuestLogButton()
+        UpdateQuestLogButtons()
     end
 end)
 
@@ -2122,4 +2329,28 @@ NS.RegisterModule({
             UpdateMinimapButtonPosition()
         end
     end,
+})
+
+local function SetWowheadEnabled(enabled)
+    enabled = enabled and true or false
+    if enabled then
+        SafeInitializeQuestLogButton()
+        SafeUpdateQuestLogButton()
+    else
+        if wowheadButton then
+            wowheadButton:Hide()
+        end
+        if wowheadLinkFrame then
+            wowheadLinkFrame:Hide()
+        end
+    end
+end
+
+NS.RegisterModule({
+    key = "questWowhead",
+    section = "任务",
+    label = "任务 Wowhead 链接",
+    tip = "在任务日志详情右上角显示 Wowhead 按钮，点击弹出可复制的任务链接。",
+    default = DEFAULT_WOWHEAD,
+    onToggle = SetWowheadEnabled,
 })

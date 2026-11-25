@@ -49,6 +49,11 @@ local L = {
     LOG_ADD_IN_COMBAT = "战斗中不能加入追踪，请脱离战斗后再试。",
     QUEST_LOG_ADDED = "任务「%s」：已添加 %d 个 NPC（击杀 / 掉落目标 %d，任务交付 %d）。",
     CLEANUP_RELOAD = "部分 NPC 未能立即从 RareScanner 移除，请 /reload 后确认是否已移除。",
+    WOWHEAD_BUTTON = "Wowhead",
+    WOWHEAD_TOOLTIP = "点击复制 Wowhead 任务链接",
+    WOWHEAD_WINDOW_TITLE = "Wowhead 任务链接",
+    WOWHEAD_COPY = "复制（Ctrl+C）",
+    WOWHEAD_CLOSE = "关闭",
 }
 
 NS.Q2RSLocale = L

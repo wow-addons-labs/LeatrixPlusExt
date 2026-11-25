@@ -23,24 +23,10 @@ local OPTION_DEFAULTS = {
     confirmLarge = true,
 }
 
-local function GetOptions()
-    local options = DB[OPTION_KEY]
-    if type(options) ~= "table" then
-        options = {}
-        DB[OPTION_KEY] = options
-    end
-    return options
-end
-
-local function GetOption(key)
-    local value = GetOptions()[key]
-    if value == nil then return OPTION_DEFAULTS[key] end
-    return value
-end
-
-local function SetOption(key, value)
-    GetOptions()[key] = value
-end
+local Options = NS.Options(OPTION_KEY, OPTION_DEFAULTS)
+local GetOptions = Options.Store
+local GetOption = Options.Get
+local SetOption = Options.Set
 
 local function IsEnabled()
     return DB.bulkBuy ~= false

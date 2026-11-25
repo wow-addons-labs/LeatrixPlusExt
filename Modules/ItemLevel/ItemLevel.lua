@@ -14,31 +14,9 @@ local function Call(fn, ...)
     if ok then return a, b, c, d, e, f end
 end
 
-local function Number(value)
-    if type(value) ~= "number" then return nil end
-    if type(issecretvalue) == "function" then
-        local ok, secret = pcall(issecretvalue, value)
-        if ok and secret then return nil end
-    end
-    if type(canaccessvalue) == "function" then
-        local ok, accessible = pcall(canaccessvalue, value)
-        if ok and accessible == false then return nil end
-    end
-    return value
-end
-
-local function Text(value)
-    if type(value) ~= "string" or value == "" then return nil end
-    if type(issecretvalue) == "function" then
-        local ok, secret = pcall(issecretvalue, value)
-        if ok and secret then return nil end
-    end
-    if type(canaccessvalue) == "function" then
-        local ok, accessible = pcall(canaccessvalue, value)
-        if ok and accessible == false then return nil end
-    end
-    return value
-end
+-- 数值/文本守卫（等价于原来的 Number / Text）
+local Number = NS.Utils.PlainNumber
+local Text = NS.Utils.PlainString
 
 -- ---------------------------------------------------------------------------
 -- 物品信息

@@ -40,24 +40,7 @@ end
 -- ---------------------------------------------------------------------------
 -- 安全访问：这个客户端会返回机密数值，不能比较、不能运算
 -- ---------------------------------------------------------------------------
-local function Legible(value)
-    if value == nil then
-        return nil
-    end
-    if type(canaccessvalue) == "function" then
-        local ok, allowed = pcall(canaccessvalue, value)
-        if not ok or not allowed then
-            return nil
-        end
-    end
-    if type(issecretvalue) == "function" then
-        local ok, secret = pcall(issecretvalue, value)
-        if not ok or secret then
-            return nil
-        end
-    end
-    return value
-end
+local Legible = NS.Utils.Plain
 
 local function SafeString(value)
     value = Legible(value)

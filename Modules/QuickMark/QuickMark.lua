@@ -114,17 +114,7 @@ local function inCombat()
 end
 
 -- 部分 API 会返回秘密值，不能直接比较或当字符串用
-local function Plain(value)
-    if type(canaccessvalue) == "function" then
-        local ok, allowed = pcall(canaccessvalue, value)
-        if not ok or not allowed then return nil end
-    end
-    if type(issecretvalue) == "function" then
-        local ok, secret = pcall(issecretvalue, value)
-        if not ok or secret then return nil end
-    end
-    return value
-end
+local Plain = Utils.Plain
 
 -- 世界标记光柱优先用客户端的安全按钮动作放置，只能在队伍或团队中使用。
 -- 命令/动作编号和标记环上的目标标记图标顺序不同，这里把两者对应起来。
@@ -154,24 +144,10 @@ end
 -- ---------------------------------------------------------------------------
 -- 设置项
 -- ---------------------------------------------------------------------------
-local function GetOptions()
-    local opts = DB.quickMarkOptions
-    if type(opts) ~= "table" then
-        opts = {}
-        DB.quickMarkOptions = opts
-    end
-    return opts
-end
-
-local function GetOption(key)
-    local value = GetOptions()[key]
-    if value == nil then return DEFAULTS[key] end
-    return value
-end
-
-local function SetOption(key, value)
-    GetOptions()[key] = value
-end
+local Options = NS.Options("quickMarkOptions", DEFAULTS)
+local GetOptions = Options.Store
+local GetOption = Options.Get
+local SetOption = Options.Set
 
 local function NormalizeEffect(value, fallback)
     if LEGACY_EFFECTS[value] then return LEGACY_EFFECTS[value] end

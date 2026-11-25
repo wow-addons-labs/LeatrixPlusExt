@@ -46,21 +46,7 @@ local eventFrame = CreateFrame("Frame")
 local dropByRoll = {}
 
 -- 部分返回值会被标记成秘密值，不能比较
-local function Plain(value)
-    if type(canaccessvalue) == "function" then
-        local ok, allowed = pcall(canaccessvalue, value)
-        if not ok or not allowed then
-            return nil
-        end
-    end
-    if type(issecretvalue) == "function" then
-        local ok, secret = pcall(issecretvalue, value)
-        if not ok or secret then
-            return nil
-        end
-    end
-    return value
-end
+local Plain = NS.Utils.Plain
 
 local function GetLootFrames()
     local frames = {}
