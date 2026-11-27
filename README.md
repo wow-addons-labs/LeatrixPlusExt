@@ -22,6 +22,8 @@
 - **聊天框**：「聊天框右键选中玩家」在聊天框里右键玩家名字时增加「选中该玩家」，通过安全按钮执行 `/target`；菜单项只在战斗外显示，不修改单位框体和好友列表的右键菜单
 - **游戏体验**：常用客户端调整直接作为页面选项——任务物品高亮、扩大血条距离、放大伤害/治疗数字（可调数值的选项点右侧齿轮，在二级设置页里单独调整）
 - 齿轮二级页采用 Leatrix `CreatePanel` 的窗口样式（570×370、羊皮纸背景、关闭/重置/帮助/返回/重载按钮）
+- 按钮贴图内置在 `Media/LeatrixButton.blp`（复制自 Leatrix Plus 1.60.38），坐标与这份贴图配套，
+  Leatrix 以后更新改了贴图布局也不会影响按钮外观
 - 不修改 Leatrix Plus 本身
 
 ## 目录结构
@@ -30,6 +32,8 @@
 LeatrixPlusExt/
   LeatrixPlusExt.toc
   Core.lua                 核心：面板识别、导航、选项行、齿轮配置页、诊断
+  Media/
+    LeatrixButton.blp      按钮贴图（复制自 Leatrix Plus 1.60.38，内置以避免 Leatrix 升级后按钮变样）
   Modules/
     Debug/
       Debug.lua            调试控制台

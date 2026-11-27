@@ -168,7 +168,9 @@ end
 -- ---------------------------------------------------------------------------
 -- Leatrix 风格辅助
 -- ---------------------------------------------------------------------------
-local LEATRIX_BUTTON_TEXTURE = "Interface\\AddOns\\Leatrix_Plus\\Leatrix_Plus.blp"
+-- 按钮贴图随扩展内置（复制自 Leatrix Plus 1.60.38）：Leatrix 以后换贴图布局也不会
+-- 让我们的按钮取错区域，同时不再依赖 Leatrix 的贴图文件路径。
+local LEATRIX_BUTTON_TEXTURE = "Interface\\AddOns\\LeatrixPlusExt\\Media\\LeatrixButton.blp"
 local COG_TIP = "点击配置此选项的设置。"
 
 -- pcall 会返回 ok + 函数的所有返回值，这里只取第一个返回值（isLoaded）
@@ -188,20 +190,38 @@ local function LeatrixMediaAvailable()
     return AddonIsLoaded("Leatrix_Plus")
 end
 
--- 使用 Leatrix 自己的按钮贴图，让按钮看起来属于同一个插件
+-- 使用与 Leatrix 同一套按钮贴图，让按钮看起来属于同一个插件。
+-- 贴图是内置的那份（1024x512），坐标取自 Leatrix Plus 1.60.38 的
+-- LeaPlusLC:CreateButton：按钮单元在左上角 1/8 x 1/16 处，普通/禁用是灰色点阵板，
+-- 高亮是金色胶囊。（旧版 Leatrix 的 256x256 贴图用 (0.5, 1, 0, 0.125) 取右上角，
+-- 换到这份贴图上正好落在金色扭环那里，会在按钮上显示一段金色半弧。）
+-- 因为贴图已经内置，这里不再需要判断 Leatrix Plus 是否加载。
+local BUTTON_NORMAL_COORDS = { 0.125, 0.25, 0, 0.0625 }
+local BUTTON_HIGHLIGHT_COORDS = { 0, 0.125, 0, 0.0625 }
+
 local function StyleButton(button)
-    if not button or not LeatrixMediaAvailable() then return end
+    if not button then return end
     pcall(function()
         button:SetNormalTexture(LEATRIX_BUTTON_TEXTURE)
         local normal = button.GetNormalTexture and button:GetNormalTexture()
         if normal and normal.SetTexCoord then
-            normal:SetTexCoord(0.5, 1, 0, 0.125)
+            normal:SetTexCoord(unpack(BUTTON_NORMAL_COORDS))
         end
 
         button:SetHighlightTexture(LEATRIX_BUTTON_TEXTURE)
         local highlight = button.GetHighlightTexture and button:GetHighlightTexture()
         if highlight and highlight.SetTexCoord then
-            highlight:SetTexCoord(0, 0.5, 0, 0.125)
+            highlight:SetTexCoord(unpack(BUTTON_HIGHLIGHT_COORDS))
+        end
+
+        -- 禁用态也换成同一张贴图：UIPanelButtonTemplate 自带的禁用贴图是暴雪金属按钮，
+        -- 一旦 SetEnabled(false) 就会顶掉 Leatrix 灰板，和周围的按钮明显不是一套。
+        if button.SetDisabledTexture then
+            button:SetDisabledTexture(LEATRIX_BUTTON_TEXTURE)
+            local disabled = button.GetDisabledTexture and button:GetDisabledTexture()
+            if disabled and disabled.SetTexCoord then
+                disabled:SetTexCoord(unpack(BUTTON_NORMAL_COORDS))
+            end
         end
 
         -- 隐藏 UIPanelButtonTemplate 的分段贴图，避免和 Leatrix 贴图叠加
@@ -216,6 +236,13 @@ local function StyleButton(button)
         hideDefaultPieces()
         for _, scriptName in ipairs({ "OnShow", "OnEnable", "OnDisable", "OnMouseDown", "OnMouseUp" }) do
             pcall(button.HookScript, button, scriptName, hideDefaultPieces)
+        end
+
+        -- 与 Leatrix 的 LockItem 一致：禁用时压暗，让「不可点」一眼看得出来
+        pcall(button.HookScript, button, "OnDisable", function() button:SetAlpha(0.5) end)
+        pcall(button.HookScript, button, "OnEnable", function() button:SetAlpha(1.0) end)
+        if button.IsEnabled and button:IsEnabled() == false then
+            button:SetAlpha(0.5)
         end
     end)
 end
