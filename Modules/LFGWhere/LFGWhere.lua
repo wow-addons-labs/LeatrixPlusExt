@@ -323,6 +323,111 @@ local function RowActivityName(row)
     return trimmed
 end
 
+-- 可见且有文本的 FontString 才拿来当锚点，隐藏的空文本不算
+local function TextView(region)
+    if type(region) ~= "table" then return nil end
+    local okType, objectType = pcall(region.GetObjectType, region)
+    if okType and objectType ~= nil and objectType ~= "FontString" then return nil end
+    if type(region.GetText) ~= "function" then return nil end
+    local okShown, shown = pcall(region.IsShown, region)
+    if okShown and shown == false then return nil end
+    local okText, text = pcall(region.GetText, region)
+    if not okText or type(text) ~= "string" then return nil end
+    local okTrim, trimmed = pcall(string.match, text, "^%s*(.-)%s*$")
+    if not okTrim or type(trimmed) ~= "string" or trimmed == "" then return nil end
+    return trimmed
+end
+
+-- 收集行里所有带文本的 FontString（包括藏在子框里的），最多往下找 3 层
+local function CollectTextViews(frame, list, seen, depth)
+    if depth > 3 or type(frame) ~= "table" then return end
+    -- 本客户端的行把文本对象直接存成字段，GetRegions/GetChildren 返回空，
+    -- 所以先把字段里带文本的对象也收进来
+    pcall(function()
+        for _, value in pairs(frame) do
+            if type(value) == "table" and not seen[value] then
+                seen[value] = true
+                if TextView(value) then list[#list + 1] = value end
+            end
+        end
+    end)
+    local okRegions, regions = pcall(frame.GetRegions, frame)
+    if okRegions and type(regions) == "table" then
+        for _, region in ipairs(regions) do
+            if type(region) == "table" and not seen[region] then
+                seen[region] = true
+                if TextView(region) then list[#list + 1] = region end
+            end
+        end
+    end
+    local okChildren, children = pcall(frame.GetChildren, frame)
+    if okChildren and type(children) == "table" then
+        for _, child in ipairs(children) do
+            if type(child) == "table" and not seen[child] then
+                seen[child] = true
+                CollectTextViews(child, list, seen, depth + 1)
+            end
+        end
+    end
+end
+
+-- 第三行「游戏方式」的文本对象。
+-- 本客户端没有 row.Playstyle 字段，第三行藏在行内子框里，
+-- 所以先按常见字段名找，再按「活动名下面最近的一行文本」扫出来。
+local function PlaystyleRegion(row)
+    if type(row) ~= "table" then return nil end
+    local named = {
+        row.Playstyle, row.PlayStyle, row.PlaystyleText,
+        row.PlaystyleString, row.GameStyle, row.GameStyleText,
+    }
+    local content = row.Content
+    if type(content) == "table" then
+        named[#named + 1] = content.Playstyle
+        named[#named + 1] = content.PlayStyle
+        named[#named + 1] = content.PlaystyleText
+    end
+    for _, region in ipairs(named) do
+        if TextView(region) then return region end
+    end
+
+    local activity = row.ActivityName
+    if type(activity) ~= "table" then return nil end
+    local okActTop, actTop = pcall(activity.GetTop, activity)
+    local okActLeft, actLeft = pcall(activity.GetLeft, activity)
+    if not okActTop or type(actTop) ~= "number"
+        or not okActLeft or type(actLeft) ~= "number" then
+        return nil
+    end
+    local list, seen = {}, { [row] = true, [activity] = true }
+    if type(row.LFGWhereTag) == "table" then seen[row.LFGWhereTag] = true end
+    if type(row.LFGWhereComment) == "table" then seen[row.LFGWhereComment] = true end
+    CollectTextViews(row, list, seen, 0)
+
+    -- 活动名那一行下面、左对齐位置最近的一行，就是「游戏方式」
+    local best, bestTop
+    for _, region in ipairs(list) do
+        local okTop, top = pcall(region.GetTop, region)
+        local okLeft, left = pcall(region.GetLeft, region)
+        if okTop and okLeft and type(top) == "number" and type(left) == "number" then
+            -- 受限数值参与比较可能报错，这里单独兜住
+            local okCompare, below = pcall(function()
+                return top < actTop - 2 and math.abs(left - actLeft) <= 40
+            end)
+            if okCompare and below and (bestTop == nil or top > bestTop) then
+                best, bestTop = region, top
+            end
+        end
+    end
+    return best
+end
+
+-- 行上「游戏方式」的文本，诊断时用来确认第三行锚点是否存在
+local function RowPlaystyleText(row)
+    local region = PlaystyleRegion(row)
+    if not region then return nil end
+    return TextView(region)
+end
+
 local function EnsureTag(row)
     local tag = row.LFGWhereTag
     if not tag then
@@ -331,14 +436,110 @@ local function EnsureTag(row)
         tag:SetWordWrap(false)
         row.LFGWhereTag = tag
     end
-    -- 跟在第二行（副本/活动名）后面
+    -- 区域标签留在第二行活动名后面；第三行游戏方式后面留给队伍备注
     local anchor = row.ActivityName or row
+    tag:ClearAllPoints()
     tag:SetPoint("LEFT", anchor, "RIGHT", 8, 0)
     return tag
 end
 
+-- ---------------------------------------------------------------------------
+-- 队伍备注：发布列表时手填的「关于你的队伍的更多细节」，
+-- 浏览列表默认不显示，这里补在第三行游戏方式后面。
+-- 备注可能很长，按行内剩余宽度截断，保留完整的 UTF-8 字符。
+-- ---------------------------------------------------------------------------
+local COMMENT_COLOR = { 0.80, 0.82, 0.86 }
+local COMMENT_KEYS = { "comment", "Comment", "commentText", "message", "description" }
+
+local function CommentFor(resultID)
+    if not resultID or not C_LFGList or type(C_LFGList.GetSearchResultInfo) ~= "function" then
+        return nil
+    end
+    local ok, info = pcall(C_LFGList.GetSearchResultInfo, resultID)
+    if not ok or type(info) ~= "table" or not Accessible(info) then return nil end
+    for _, key in ipairs(COMMENT_KEYS) do
+        local okValue, value = pcall(function() return info[key] end)
+        if okValue and type(value) == "string" and Accessible(value) then
+            local cleaned
+            local okClean, result = pcall(function()
+                return (string.gsub(value, "[\r\n]+", " "))
+            end)
+            if okClean then cleaned = result end
+            local trimmed
+            local okTrim, result2 = pcall(string.match, cleaned or value, "^%s*(.-)%s*$")
+            if okTrim then trimmed = result2 end
+            if type(trimmed) == "string" and trimmed ~= "" then return trimmed end
+        end
+    end
+    return nil
+end
+
+-- 按实际渲染宽度截断，末尾补省略号；不会把一个 UTF-8 字符切成两半
+local function FitToWidth(fontString, text, maxWidth)
+    fontString:SetText(text)
+    local okWidth, width = pcall(fontString.GetStringWidth, fontString)
+    if not okWidth or type(width) ~= "number" or width <= maxWidth then
+        return text
+    end
+    local ellipsis = "…"
+    local length = #text
+    local index = 1
+    local best
+    while index <= length do
+        local byte = string.byte(text, index)
+        if byte == nil then break end
+        local step = 1
+        if byte >= 224 then step = 3
+        elseif byte >= 192 then step = 2 end
+        local candidate = string.sub(text, 1, index + step - 1)
+        fontString:SetText(candidate .. ellipsis)
+        local ok, widthNow = pcall(fontString.GetStringWidth, fontString)
+        if not ok or type(widthNow) ~= "number" or widthNow > maxWidth then break end
+        best = candidate
+        index = index + step
+    end
+    return (best or "") .. ellipsis
+end
+
+local function UpdateComment(row, resultID)
+    local widget = row.LFGWhereComment
+    local comment = CommentFor(resultID)
+    local playstyle = comment and PlaystyleRegion(row) or nil
+    if not comment or not playstyle then
+        if widget then widget:Hide() end
+        row.LFGWhereCommentText = nil
+        return
+    end
+    if not widget then
+        widget = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        widget:SetJustifyH("LEFT")
+        widget:SetWordWrap(false)
+        widget:SetTextColor(COMMENT_COLOR[1], COMMENT_COLOR[2], COMMENT_COLOR[3])
+        row.LFGWhereComment = widget
+    end
+    widget:ClearAllPoints()
+    widget:SetPoint("LEFT", playstyle, "RIGHT", 8, 0)
+
+    -- 行右边缘 - 游戏方式右边缘 - 两侧间距
+    local maxWidth = 240
+    local okRowRight, rowRight = pcall(row.GetRight, row)
+    local okStyleRight, styleRight = pcall(playstyle.GetRight, playstyle)
+    if okRowRight and okStyleRight and type(rowRight) == "number" and type(styleRight) == "number" then
+        maxWidth = rowRight - styleRight - 16
+    end
+    if maxWidth < 40 then maxWidth = 40 end
+    local shown = FitToWidth(widget, comment, maxWidth)
+    if row.LFGWhereCommentText ~= shown then
+        row.LFGWhereCommentText = shown
+        widget:SetText(shown)
+    end
+    widget:Show()
+end
+
 local function UpdateRow(row)
-    local area, numMembers, dungeonZones = LeaderArea(RowResultID(row))
+    local resultID = RowResultID(row)
+    local area, numMembers, dungeonZones = LeaderArea(resultID)
+    UpdateComment(row, resultID)
     local tag = row.LFGWhereTag
     if not area then
         if tag then tag:Hide() end
@@ -435,6 +636,7 @@ local function HideAllTags()
     if not rows then return end
     for _, row in ipairs(rows) do
         if row.LFGWhereTag then row.LFGWhereTag:Hide() end
+        if row.LFGWhereComment then row.LFGWhereComment:Hide() end
     end
 end
 
@@ -772,13 +974,14 @@ function NS.DiagnoseLFGWhere()
         if row.LFGWhereTag then withTag = withTag + 1 end
         if index <= 5 then
             local dungeonZones = DungeonZoneNames(id)
-            Add(("  行%d：类型=%s，禁止对象=%s，resultID=%s，区域=%s，活动=%s，副本所在地=%s，标签=%s"):format(
+            Add(("  行%d：类型=%s，禁止对象=%s，resultID=%s，区域=%s，活动=%s，游戏方式=%s，副本所在地=%s，标签=%s"):format(
                 index,
                 tostring(TryCall(row.GetObjectType, row) or "?"),
                 tostring(row.IsForbidden and TryCall(row.IsForbidden, row)),
                 DescribeValue(id),
                 tostring(area),
                 tostring(RowActivityName(row)),
+                tostring(RowPlaystyleText(row) or "（无）"),
                 dungeonZones and table.concat(dungeonZones, "/") or "（读不到）",
                 row.LFGWhereTag and "有" or "无"))
             Add("    活动详情：" .. DungeonDetailText(id))
@@ -786,6 +989,50 @@ function NS.DiagnoseLFGWhere()
     end
     Add(("  汇总：行=%d，有 resultID=%d，读到区域=%d，已有标签=%d")
         :format(#rows, withID, withArea, withTag))
+
+    -- 搜索结果详情：确认手填备注（comment）有没有暴露、字段叫什么
+    local sampleID
+    for _, row in ipairs(rows) do
+        local id = RowResultID(row)
+        if id ~= nil then sampleID = id break end
+    end
+    if sampleID ~= nil and C_LFGList and type(C_LFGList.GetSearchResultInfo) == "function" then
+        local okInfo, info = pcall(C_LFGList.GetSearchResultInfo, sampleID)
+        Add(("  搜索结果详情（resultID=%s）："):format(tostring(sampleID)))
+        local function SafeValue(value)
+            if type(value) == "string" or type(value) == "number" or type(value) == "boolean" then
+                local ok, text = pcall(tostring, value)
+                if ok then return text end
+            end
+            return type(value)
+        end
+        if okInfo and type(info) == "table" then
+            local okFields, infoFields = pcall(function()
+                local items = {}
+                for key, value in pairs(info) do
+                    items[#items + 1] = { key = key, value = value }
+                end
+                return items
+            end)
+            if okFields and type(infoFields) == "table" then
+                table.sort(infoFields, function(a, b) return tostring(a.key) < tostring(b.key) end)
+                for index, item in ipairs(infoFields) do
+                    if index > 40 then break end
+                    Add(("    %s（%s）=%s"):format(
+                        tostring(item.key), type(item.value), SafeValue(item.value)))
+                end
+            else
+                Add("    字段枚举失败：" .. tostring(infoFields))
+            end
+            local okComment, comment = pcall(function() return info.comment end)
+            Add(("    comment：读取=%s，可访问=%s，值=%s"):format(
+                tostring(okComment),
+                tostring(okComment and Accessible(comment)),
+                tostring(okComment and SafeValue(comment) or "（失败）")))
+        else
+            Add("    GetSearchResultInfo 调用失败：" .. tostring(info))
+        end
+    end
 
     -- 几何信息：标签有没有落在列表可见范围内
     local sample
@@ -808,6 +1055,180 @@ function NS.DiagnoseLFGWhere()
                 Num(TryCall(tag.GetLeft, tag)),
                 Num(TryCall(tag.GetRight, tag)),
                 Num(TryCall(tag.GetStringWidth, tag))))
+        Add(("  标签纵向：行上=%s，行下=%s，行高=%s，标签上=%s，标签下=%s，当前显示=%s")
+            :format(
+                Num(TryCall(sample.GetTop, sample)),
+                Num(TryCall(sample.GetBottom, sample)),
+                Num(TryCall(sample.GetHeight, sample)),
+                Num(TryCall(tag.GetTop, tag)),
+                Num(TryCall(tag.GetBottom, tag)),
+                tostring(TryCall(tag.IsShown, tag))))
+        if type(tag.GetPoint) == "function" then
+            local okPoint, point, _, relativePoint, x, y = pcall(tag.GetPoint, tag, 1)
+            if okPoint then
+                Add(("  标签锚点：%s → %s，偏移 %s, %s")
+                    :format(tostring(point), tostring(relativePoint), Num(x), Num(y)))
+            end
+        end
+
+        -- 把这一行里的文本区域全部列出来：确认客户端到底有没有第三行、
+        -- 以及标签是压在哪个文本上或者落在哪里
+        local function Describe(label, region)
+            if type(region) ~= "table" then
+                Add(("    %s：%s"):format(label, tostring(region)))
+                return
+            end
+            local text
+            if type(region.GetText) == "function" then
+                local okText, value = pcall(region.GetText, region)
+                if okText then text = value end
+            end
+            Add(("    %s：类型=%s，显示=%s，文本=%s，左=%s，右=%s，上=%s，下=%s")
+                :format(
+                    label,
+                    tostring(TryCall(region.GetObjectType, region) or "?"),
+                    tostring(TryCall(region.IsShown, region)),
+                    text ~= nil and ("「" .. tostring(text) .. "」") or "（非文本）",
+                    Num(TryCall(region.GetLeft, region)),
+                    Num(TryCall(region.GetRight, region)),
+                    Num(TryCall(region.GetTop, region)),
+                    Num(TryCall(region.GetBottom, region))))
+        end
+        Add("  行内文本区域（用于确认第三行）：")
+        local dumpFields = { "Name", "ActivityName", "Playstyle", "DataDisplay", "ExpirationTime" }
+        for _, key in ipairs(dumpFields) do
+            Describe("字段 " .. key, sample[key])
+        end
+        Describe("本模块标签", sample.LFGWhereTag)
+        Describe("第三行锚点", PlaystyleRegion(sample))
+
+        local okRegions, regions = pcall(sample.GetRegions, sample)
+        local okChildren, children = pcall(sample.GetChildren, sample)
+        local parent = TryCall(sample.GetParent, sample)
+        Add(("  行遍历接口：GetRegions=%s，GetChildren=%s，父对象=%s")
+            :format(
+                okRegions and (type(regions) == "table" and #regions or "非表") or "调用失败",
+                okChildren and (type(children) == "table" and #children or "非表") or "调用失败",
+                tostring(TryCall(parent and parent.GetDebugName, parent) or "?")))
+
+        -- 行对象把所有文本存成字段，这里把字段全列出来，第三行一定在其中
+        Add("  行字段清单（table 类型）：")
+        local okFields, fieldList = pcall(function()
+            local items = {}
+            for key, value in pairs(sample) do
+                if type(key) == "string" and type(value) == "table" then
+                    items[#items + 1] = { key = key, value = value }
+                end
+            end
+            return items
+        end)
+        if okFields and type(fieldList) == "table" then
+            table.sort(fieldList, function(a, b) return a.key < b.key end)
+            for index, item in ipairs(fieldList) do
+                if index > 40 then break end
+                Describe("row." .. item.key, item.value)
+            end
+            Add(("    共 %d 个 table 字段"):format(#fieldList))
+        else
+            Add("    字段枚举失败：" .. tostring(fieldList))
+        end
+
+        -- 行子树：打印调试名，看看第三行到底叫什么、挂在谁下面
+        Add("  行子树（调试名/文本）：")
+        local budget = 80
+        local visited = {}
+        local function DumpNode(node, label, depth)
+            if budget <= 0 or depth > 3 or type(node) ~= "table" or visited[node] then return end
+            visited[node] = true
+            budget = budget - 1
+            local text = TryCall(node.GetText, node)
+            Add(("    %s：调试名=%s，类型=%s%s")
+                :format(label,
+                    tostring(TryCall(node.GetDebugName, node) or "?"),
+                    tostring(TryCall(node.GetObjectType, node) or "?"),
+                    text ~= nil and ("，文本=「" .. tostring(text) .. "」") or ""))
+            local okR, nodeRegions = pcall(node.GetRegions, node)
+            if okR and type(nodeRegions) == "table" then
+                for index, region in ipairs(nodeRegions) do
+                    if budget <= 0 then return end
+                    if type(region) == "table" and not visited[region] then
+                        visited[region] = true
+                        budget = budget - 1
+                        local regionText = TryCall(region.GetText, region)
+                        Add(("      %s.区域%d：调试名=%s，类型=%s%s")
+                            :format(label, index,
+                                tostring(TryCall(region.GetDebugName, region) or "?"),
+                                tostring(TryCall(region.GetObjectType, region) or "?"),
+                                regionText ~= nil and ("，文本=「" .. tostring(regionText) .. "」") or ""))
+                    end
+                end
+            end
+            local okC, nodeChildren = pcall(node.GetChildren, node)
+            if okC and type(nodeChildren) == "table" then
+                for index, child in ipairs(nodeChildren) do
+                    DumpNode(child, label .. ".子" .. index, depth + 1)
+                end
+            end
+        end
+        DumpNode(sample, "行", 0)
+
+        -- 第三行文字可能根本不在行对象里：按位置在整块 UI 里找「活动名下面那一行」
+        local activity = sample.ActivityName
+        local actTop = activity and TryCall(activity.GetTop, activity)
+        local actLeft = activity and TryCall(activity.GetLeft, activity)
+        if type(actTop) == "number" and type(actLeft) == "number" then
+            local hits = {}
+            local lookSeen = {}
+            local limit = 3000
+            local function Look(node, ownerName, depth)
+                if limit <= 0 or depth > 10 then return end
+                if type(node) ~= "table" or lookSeen[node] then return end
+                lookSeen[node] = true
+                limit = limit - 1
+                local okR, nodeRegions = pcall(node.GetRegions, node)
+                if okR and type(nodeRegions) == "table" then
+                    for _, region in ipairs(nodeRegions) do
+                        if type(region) == "table" and not lookSeen[region] then
+                            lookSeen[region] = true
+                            local text = TextView(region)
+                            if text then
+                                local okTop, top = pcall(region.GetTop, region)
+                                local okLeft, left = pcall(region.GetLeft, region)
+                                local okHit, hit = pcall(function()
+                                    return type(top) == "number" and type(left) == "number"
+                                        and left >= actLeft - 12 and left <= actLeft + 40
+                                        and top < actTop - 2 and top > actTop - 40
+                                end)
+                                if okHit and hit then
+                                    hits[#hits + 1] = { region = region, text = text, owner = ownerName }
+                                end
+                            end
+                        end
+                    end
+                end
+                local okC, nodeChildren = pcall(node.GetChildren, node)
+                if okC and type(nodeChildren) == "table" then
+                    for _, child in ipairs(nodeChildren) do
+                        Look(child, tostring(TryCall(child.GetDebugName, child) or ownerName), depth + 1)
+                    end
+                end
+            end
+            local roots = { { scrollBox, "滚动框" }, { frame, "浏览面板" }, { _G.UIParent, "UIParent" } }
+            for _, item in ipairs(roots) do
+                if #hits == 0 and item[1] then Look(item[1], item[2], 0) end
+            end
+            Add(("  活动名下方文本扫描：命中 %d 个"):format(#hits))
+            for index, hit in ipairs(hits) do
+                if index <= 10 then
+                    Add(("    %d：文本「%s」，调试名=%s，所有者=%s，左=%s，上=%s")
+                        :format(index, hit.text,
+                            tostring(TryCall(hit.region.GetDebugName, hit.region) or "?"),
+                            hit.owner,
+                            Num(TryCall(hit.region.GetLeft, hit.region)),
+                            Num(TryCall(hit.region.GetTop, hit.region))))
+                end
+            end
+        end
     end
     return lines
 end
@@ -816,8 +1237,9 @@ NS.RegisterModule({
     key = "lfgWhere",
     section = "组队",
     label = "寻求组队显示玩家区域",
-    tip = "在「寻求组队」列表的副本名称后显示队伍/玩家所在区域；"
-        .. "已在副本所在地时显示为绿色，否则为金色。",
+    tip = "在「寻求组队」列表显示队长/玩家所在区域，"
+        .. "并在第三行「游戏方式」后显示队伍备注；"
+        .. "区域在副本所在地时为绿色，否则为金色。",
     default = DEFAULT,
     onToggle = function(enabled)
         EnsureEvents()

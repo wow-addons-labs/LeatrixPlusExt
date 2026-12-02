@@ -2,7 +2,7 @@
 -- 在「寻求组队」浏览页上加三个筛选维度：
 --   玩家区域：区域不限 / 只看副本附近（队长或玩家已在副本所在地）
 --   玩家职责：队伍只留还缺所选职责的，单人玩家只留勾选了所选职责的（多选时满足任一即可）
---   玩家职业：勾选后不显示已含该职业的队伍（多选，默认勾选本职业）
+--   玩家职业：排除勾选职业，或只看含勾选职业的队伍（多选，默认勾选本职业）
 -- 过滤方式是重写数据源的 GetLinearized，列表布局、滚动和行回收仍走暴雪自己的逻辑。
 local addonName, NS = ...
 
@@ -13,9 +13,9 @@ local AREA_ANY = "any"
 local AREA_DUNGEON = "dungeon"
 
 local ROLE_OPTIONS = {
-    { key = "TANK", text = "坦克", short = "坦" },
-    { key = "HEALER", text = "治疗", short = "治" },
-    { key = "DAMAGER", text = "输出", short = "DPS" },
+    { key = "TANK", text = "坦克" },
+    { key = "HEALER", text = "治疗" },
+    { key = "DAMAGER", text = "输出" },
 }
 
 -- 职业列表：优先用客户端提供的本地化职业信息，取英文职业标识做键
@@ -75,7 +75,7 @@ local function RoleSet()
     return set
 end
 
--- 第一次使用某个角色时，默认勾选本职业（勾选 = 不显示含该职业的队伍）
+-- 第一次使用某个角色时，默认勾选本职业（默认含义：不显示含该职业的队伍）
 local function ClassSet()
     if type(DB.lfgFilterClasses) ~= "table" then DB.lfgFilterClasses = {} end
     local key = PlayerKey()
@@ -87,6 +87,17 @@ local function ClassSet()
         DB.lfgFilterClasses[key] = set
     end
     return set
+end
+
+-- 职业筛选模式：true = 只看勾选职业，false/nil = 排除勾选职业（旧存档默认排除）
+local function ClassIncludeMode()
+    if type(DB.lfgFilterClassInclude) ~= "table" then DB.lfgFilterClassInclude = {} end
+    return DB.lfgFilterClassInclude[PlayerKey()] == true
+end
+
+local function SetClassIncludeMode(enabled)
+    if type(DB.lfgFilterClassInclude) ~= "table" then DB.lfgFilterClassInclude = {} end
+    DB.lfgFilterClassInclude[PlayerKey()] = enabled and true or nil
 end
 
 local function AreaDungeonOnly()
@@ -297,18 +308,22 @@ local function PassesRoles(resultID)
     return false
 end
 
--- 勾选的职业表示「不想看到」：队伍或单人玩家出现任意一个就不显示
+-- 队伍或单人玩家出现任意一个勾选职业算「命中」：
+-- 排除模式剔除命中项，只看模式只保留命中项
 local function PassesClasses(resultID)
     if not ClassFilterActive() then return true end
     local classes = classCache[resultID]
-    if not classes then return false end           -- 读不到职业构成：按不满足处理
+    if not classes then return false end           -- 读不到职业构成：无法确认，隐藏
     local set = ClassSet()
+    local hit = false
     for _, option in ipairs(CLASS_OPTIONS) do
         if set[option.file] and classes[option.file] then
-            return false
+            hit = true
+            break
         end
     end
-    return true
+    if ClassIncludeMode() then return hit end
+    return not hit
 end
 
 -- ---------------------------------------------------------------------------
@@ -384,7 +399,7 @@ local UpdateRoleDropdown
 local UpdateClassDropdown
 
 local CONTROL_WIDTH_AREA = 118
-local CONTROL_WIDTH_ROLE = 92
+local CONTROL_WIDTH_ROLE = 118   -- 要放得下「坦克/治疗/输出」三个完整职责名
 local CONTROL_WIDTH_CLASS = 92
 local CONTROL_GAP = 5
 
@@ -466,11 +481,12 @@ UpdateAreaDropdown = function()
     ApplyDropdownText(dropdown, AreaLabel())
 end
 
+-- 选中后显示完整职责名，和菜单里的叫法一致（不用「坦/治/DPS」缩写）
 local function RoleLabel()
     local set = RoleSet()
     local selected = {}
     for _, option in ipairs(ROLE_OPTIONS) do
-        if set[option.key] then selected[#selected + 1] = option.short end
+        if set[option.key] then selected[#selected + 1] = option.text end
     end
     if #selected == 0 then return "职责不限" end
     return table.concat(selected, "/")
@@ -483,8 +499,9 @@ local function ClassLabel()
         if set[option.file] then names[#names + 1] = option.name end
     end
     if #names == 0 then return "所有职业" end
-    if #names == 1 then return "不含" .. names[1] end
-    return "不含" .. #names .. "个"
+    local prefix = ClassIncludeMode() and "只要" or "不含"
+    if #names == 1 then return prefix .. names[1] end
+    return prefix .. #names .. "个"
 end
 
 UpdateRoleDropdown = function()
@@ -572,6 +589,14 @@ local function CreateClassDropdown()
     HookDropdownText(dropdown, UpdateClassDropdown)
 
     dropdown:SetupMenu(function(_, rootDescription)
+        -- 模式开关：勾选集合共用，只改变「排除」还是「只看」的解释
+        rootDescription:CreateCheckbox("只看勾选职业", function()
+            return ClassIncludeMode()
+        end, function()
+            SetClassIncludeMode(not ClassIncludeMode())
+            UpdateClassDropdown()
+            RefreshNow()
+        end)
         for _, option in ipairs(CLASS_OPTIONS) do
             rootDescription:CreateCheckbox(option.name, function()
                 return ClassSet()[option.file] == true
@@ -592,8 +617,13 @@ local function CreateClassDropdown()
         dropdown:HookScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             GameTooltip:AddLine("职业筛选")
-            GameTooltip:AddLine("勾选后隐藏已含该职业的队伍或玩家（队伍里任何成员都算；单人看自己的职业）", 1, 1, 1, true)
-            GameTooltip:AddLine("全部取消 = 所有职业", 0.7, 0.7, 0.7)
+            if ClassIncludeMode() then
+                GameTooltip:AddLine("只看含勾选职业的队伍或玩家（队伍里任何成员命中即可；单人看自己的职业）", 1, 1, 1, true)
+            else
+                GameTooltip:AddLine("勾选后隐藏已含该职业的队伍或玩家（队伍里任何成员都算；单人看自己的职业）", 1, 1, 1, true)
+            end
+            GameTooltip:AddLine("菜单里的「只看勾选职业」可切换两种模式", 0.7, 0.7, 0.7)
+            GameTooltip:AddLine("全部不勾 = 所有职业", 0.7, 0.7, 0.7)
             if ClassFilterActive() then
                 GameTooltip:AddLine("当前：" .. ClassLabel(), 0.25, 0.94, 0.54)
             else
@@ -950,7 +980,8 @@ function NS.DiagnoseLFGFilter()
     add("寻找组队筛选诊断")
     add("模块开关=" .. (IsEnabled() and "开" or "关")
         .. " 区域=" .. (AreaDungeonOnly() and "副本附近" or "区域不限"))
-    add("职责=" .. RoleLabel() .. " 职业=" .. ClassLabel())
+    add("职责=" .. RoleLabel() .. " 职业=" .. ClassLabel()
+        .. "（模式=" .. (ClassIncludeMode() and "只看勾选" or "排除勾选") .. "）")
     add("缓存就绪=" .. tostring(cacheReady)
         .. " 队伍=" .. CountKeys(dungeonCache)
         .. " 职责数据=" .. CountKeys(roleCache)
@@ -995,9 +1026,9 @@ NS.RegisterModule({
     tip = "在「寻求组队」浏览页顶部加一行筛选，三个条件同时生效：\n"
         .. "· 区域：只看已在副本所在地的队伍/玩家；\n"
         .. "· 职责：队伍只显示还缺所选职责的，单人玩家只显示勾选了所选职责的；\n"
-        .. "· 职业：隐藏已包含所选职业的队伍/玩家，默认勾选本职业。",
+        .. "· 职业：可设为排除或只看所选职业，默认排除并勾选本职业。",
     default = DEFAULT,
-    -- /lpext reset 使用：当前角色回到默认筛选（区域不限、职责不限、只勾本职业）
+    -- /lpext reset 使用：当前角色回到默认筛选（区域不限、职责不限、排除模式、只勾本职业）
     reset = function()
         DB.lfgFilterArea = AREA_ANY
         local roles = RoleSet()
@@ -1006,6 +1037,7 @@ NS.RegisterModule({
         for key in pairs(classes) do classes[key] = nil end
         local _, classFile = UnitClass("player")
         if classFile then classes[classFile] = true end
+        SetClassIncludeMode(false)
         UpdateAreaDropdown()
         UpdateRoleDropdown()
         UpdateClassDropdown()

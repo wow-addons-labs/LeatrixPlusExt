@@ -340,9 +340,30 @@ local function HeaderUnderneath()
     return false
 end
 
--- 默认放在坐标下方；小地图标题在下方时改放到坐标上方
+-- Leatrix Plus 的方形小地图会把坐标框重新锚到标题栏/小地图下方，
+-- 这种布局下坐标上方才是标题，环境文字统一放在坐标下方
+local function LeatrixSquareMinimap()
+    local db = _G.LeaPlusDB
+    if type(db) ~= "table" then
+        return nil
+    end
+    if db.SquareMinimap == "On" then
+        return true
+    elseif db.SquareMinimap == "Off" then
+        return false
+    end
+    return nil
+end
+
+-- 默认放在坐标下方；标题在坐标下方时改放到坐标上方。
+-- 方形小地图（Leatrix Plus）的坐标在标题下方，直接放在坐标下方
 local function AnchorDisplay(fs, coords)
     fs:ClearAllPoints()
+    local square = LeatrixSquareMinimap()
+    if square == true then
+        fs:SetPoint("TOP", coords, "BOTTOM", 0, -2)
+        return
+    end
     if HeaderUnderneath() then
         fs:SetPoint("BOTTOM", coords, "TOP", 0, 2)
     else

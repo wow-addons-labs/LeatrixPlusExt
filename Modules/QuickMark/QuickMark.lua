@@ -56,6 +56,13 @@ local DISABLED_LABEL = "禁用"
 local NATIVE_EFFECT = "nativePing"
 local NATIVE_LABEL = "信号盘"
 
+-- 按键绑定：不需要目标，也不参与环。绑定名和游戏按键设置里显示的中文名。
+local BINDING_HEADER = "LEATRIXPLUSEXTQUICKMARK"
+local PING_MOUSE_BUTTON = "LeatrixPlusExtQuickMarkPingMouseover"
+local PING_MOUSE_BINDING = "CLICK " .. PING_MOUSE_BUTTON .. ":LeftButton"
+_G["BINDING_HEADER_" .. BINDING_HEADER] = "LeatrixPlusExt 快速标记"
+_G["BINDING_NAME_" .. PING_MOUSE_BINDING] = "向鼠标指向目标发信号"
+
 -- 早期版本保存的旧值：mark = 标记环，signal = 信号。
 -- 组合效果已取消，旧设置按其中的标记/环部分迁移，避免直接掉回槽位默认。
 -- pingRing 是旧的信号盘（只支持双击）；现在双击槽位不再提供，
@@ -414,68 +421,44 @@ local function SetCenterHover(button, hovered)
     end
 end
 
-local function hideButton(button)
-    if not button then return end
-    button:SetAlpha(0)
-    button:SetScale(1)
-    button:EnableMouse(false)
-    if button.glow then
-        applyButtonColor(button, false)
-    elseif button.rim then
-        SetCenterHover(button, false)
-    elseif button.Icon then
-        button.Icon:SetVertexColor(1, 1, 1, 1)
-    end
-end
-
 local function tintButton(button, hovered)
     applyButtonColor(button, hovered)
 end
 
 -- 两种环共用一套展开/悬停逻辑：目标标记、世界光柱
-local function ModeButtons(self, mode)
-    if mode == "unit" then return self.unitButtons end
-    if mode == "ground" then return self.groundButtons end
-end
-
-local function ModeCenter(self, mode)
-    if mode == "unit" then return self.clearUnitButton end
-    if mode == "ground" then return self.clearGroundButton end
+local function WheelFor(self, mode)
+    if mode == "unit" then return self.unitWheel end
+    if mode == "ground" then return self.worldWheel end
 end
 
 function QM:HideRing()
-    -- 战斗锁定期间不能隐藏安全按钮，也关不掉它们的鼠标；环保持显示，
-    -- 这次收起请求记下来，等战斗结束后再执行
+    -- 战斗锁定期间不能隐藏安全环；记下收起请求，脱战后执行
     if inCombat() then
-        if self.mode then self.closePending = true end
+        local unitWheel, worldWheel = self.unitWheel, self.worldWheel
+        if (unitWheel and unitWheel:IsShown())
+            or (worldWheel and worldWheel:IsShown()) then
+            self.closePending = true
+        end
         return
     end
-    if self.overlay then
-        self.overlay:SetScript("OnUpdate", nil)
-        self.overlay:Hide()
-    end
-    if self.ring then self.ring:Hide() end
+    if self.unitWheel then self.unitWheel:Hide() end
+    if self.worldWheel then self.worldWheel:Hide() end
     self.mode, self.pendingOpen, self.openAnimation = nil, nil, nil
+    self.openedAt = nil
     self.hoveredIndex = nil
     self.centerHovered = nil
     self.labelHovered, self.labelCenter = nil, nil
-    for _, mode in ipairs({ "unit", "ground" }) do
-        local list = ModeButtons(self, mode)
-        if list then
-            for _, button in ipairs(list) do hideButton(button) end
-        end
-    end
-    hideButton(self.clearUnitButton)
-    hideButton(self.clearGroundButton)
     self.closePending = nil
 end
 
 function QM:HitAnyButton()
     if not GetCursorPosition then return false end
+    local wheel = WheelFor(self, self.mode)
+    if not wheel or not wheel:IsShown() then return false end
     local x, y = GetCursorPosition()
     local scale = UIParent:GetEffectiveScale()
     x, y = x / scale, y / scale
-    local list = ModeButtons(self, self.mode)
+    local list = wheel.buttons
     if list then
         local hit2 = HIT_RADIUS * HIT_RADIUS
         for _, button in ipairs(list) do
@@ -487,7 +470,7 @@ function QM:HitAnyButton()
             end
         end
     end
-    local center = ModeCenter(self, self.mode)
+    local center = wheel.center
     if center and center:IsShown() then
         local bx, by = center:GetCenter()
         if bx and (x - bx) * (x - bx) + (y - by) * (y - by) <= HIT_RADIUS * HIT_RADIUS then
@@ -663,36 +646,110 @@ local function CreateMarkButton(marker, frameLevel, anchor)
     return button
 end
 
-function QM:CreateRing()
-    if self.overlay then return true end
-    if self.secureUnavailable or inCombat() then return false end
+-- ---------------------------------------------------------------------------
+-- 战斗内安全环
+-- ---------------------------------------------------------------------------
+-- 两个环（目标标记 / 世界光柱）都是 SecureHandler 框体。环的显示、隐藏、
+-- 定位，以及点选后的关闭，全部交给安全片段执行，所以战斗中也能由硬件按键
+-- 或目标框体双击打开、由环内右键或点选关闭。外观仍用原来的圆盘和彩色芯片。
+local UNIT_WHEEL = "LeatrixPlusExtQuickMarkUnitWheel"
+local WORLD_WHEEL = "LeatrixPlusExtQuickMarkWorldWheel"
+local UNIT_TOGGLE = "LeatrixPlusExtQuickMarkUnitToggle"
+local WORLD_TOGGLE = "LeatrixPlusExtQuickMarkWorldToggle"
+local MOUSEOVER_OPEN = "LeatrixPlusExtQuickMarkMouseover"
+_G["BINDING_NAME_CLICK " .. UNIT_TOGGLE .. ":LeftButton"] = "切换目标标记环（战斗中可用）"
+_G["BINDING_NAME_CLICK " .. MOUSEOVER_OPEN .. ":LeftButton"] = "选中鼠标指向目标并打开标记环（战斗中可用）"
+_G["BINDING_NAME_CLICK " .. WORLD_TOGGLE .. ":LeftButton"] = "切换世界光柱环（战斗中可用）"
 
-    local overlay = CreateFrame("Frame", nil, UIParent)
-    overlay:SetAllPoints(UIParent)
-    overlay:SetFrameStrata("FULLSCREEN_DIALOG")
-    overlay:SetFrameLevel(1)
-    overlay:EnableMouse(false)
-    overlay:Hide()
-    self.overlay = overlay
-    local frameLevel = overlay:GetFrameLevel() + 10
+-- 把目标选成 mouseover 或原生目标框体双击之后，在安全环境里打开目标环。
+-- control 是持有片段的控制器；$cursor 是安全环境提供的鼠标锚点。
+local OPEN_UNIT_POST = [[
+    if not UnitExists("target") then return end
+    control:GetFrameRef("world"):Hide()
+    local wheel = control:GetFrameRef("unit")
+    wheel:Hide()
+    wheel:ClearAllPoints()
+    wheel:SetPoint("CENTER", "$cursor", "BOTTOMLEFT", 0, 0)
+    wheel:Show()
+]]
 
-    local ring = CreateFrame("Frame", nil, UIParent)
-    ring:SetSize(RING_SIZE, RING_SIZE)
-    ring:SetFrameStrata("MEDIUM")
-    ring:SetFrameLevel(1)
-    ring:SetClampedToScreen(true)
-    -- 让环下方的名称/提示也能留在屏幕内
-    ring:SetClampRectInsets(-30, 30, 0, -60)
-    ring:Hide()
-    self.ring = ring
+-- 目标框体双击：只在战斗中、模块开启、且当前按住修饰键对应的双击槽位
+-- 配的是「标记环」时接管。否则不拦截原生双击。
+local TARGET_RING_PRE = [[
+    if button ~= "LeftButton" or not control:GetAttribute("enabled")
+        or SecureCmdOptionParse("[combat] yes; no") ~= "yes" then
+        return
+    end
+    -- 和插件里的槽位优先级一致：Ctrl > Alt > Shift > 默认
+    local key = SecureCmdOptionParse(
+        "[mod:ctrl] ringCtrl; [mod:alt] ringAlt; [mod:shift] ringShift; ringDefault")
+    if control:GetAttribute(key) then return nil, true end
+]]
 
-    -- 视觉层：圆盘、圆环和环下方的名称/提示。它只是普通框体，
-    -- 可以随意缩放、调透明度；安全按钮在更高的层上，不受它影响。
-    local art = CreateFrame("Frame", nil, ring)
+-- 绑定：先由安全动作把 mouseover 选成 target，再打开目标环。
+local MOUSEOVER_RING_PRE = [[
+    if button ~= "LeftButton" or down or not control:GetAttribute("enabled")
+        or not UnitExists("mouseover") then
+        return false
+    end
+    return nil, true
+]]
+
+local UNIT_TOGGLE_ONCLICK = [[
+    if not self:GetAttribute("enabled") then return end
+    local unit = self:GetFrameRef("unit")
+    local world = self:GetFrameRef("world")
+    if unit:IsShown() then
+        unit:Hide()
+        return
+    end
+    world:Hide()
+    if UnitExists("target") then
+        unit:ClearAllPoints()
+        unit:SetPoint("CENTER", "$cursor", "BOTTOMLEFT", 0, 0)
+        unit:Show()
+    end
+]]
+
+local WORLD_TOGGLE_ONCLICK = [[
+    if not self:GetAttribute("enabled") then return end
+    local unit = self:GetFrameRef("unit")
+    local world = self:GetFrameRef("world")
+    if world:IsShown() then
+        world:Hide()
+        return
+    end
+    unit:Hide()
+    world:ClearAllPoints()
+    world:SetPoint("CENTER", "$cursor", "BOTTOMLEFT", 0, 0)
+    world:Show()
+]]
+
+-- 环上的按钮点击后由安全环境收起环；右键点芯片（没有动作）也走这里。
+local WHEEL_CLOSE_POST = [[
+    if not down then control:Hide() end
+]]
+
+local function CreateWheel(name, mode, frameLevel)
+    local ok, wheel = pcall(CreateFrame, "Frame", name, UIParent, "SecureHandlerStateTemplate")
+    if not ok or not wheel then return nil end
+    wheel:SetSize(RING_SIZE, RING_SIZE)
+    wheel:SetFrameStrata("FULLSCREEN_DIALOG")
+    wheel:SetFrameLevel(frameLevel)
+    wheel:SetClampedToScreen(true)
+    -- 允许环下方的名称/提示超出 190 的方框范围，仍随屏幕钳制
+    wheel:SetClampRectInsets(-20, -20, 0, -60)
+    wheel:Hide()
+    wheel.buttons = {}
+    wheel.mode = mode
+
+    -- 视觉层和原来完全一致：普通框体，可以随意调透明度/缩放。
+    local art = CreateFrame("Frame", nil, wheel)
     art:SetSize(RING_SIZE, RING_SIZE)
     art:SetPoint("CENTER")
-    art:SetFrameLevel(ring:GetFrameLevel())
-    self.ringArt = art
+    art:SetFrameStrata("MEDIUM")
+    art:SetFrameLevel(1)
+    wheel.art = art
     art.shadow1 = RingCircle(art, 0, 184, 0, 0, 0, 0.30)
     art.shadow2 = RingCircle(art, 1, 166, 0, 0, 0, 0.35)
     art.rim     = RingCircle(art, 2, 158, 0.32, 0.32, 0.38, 1)
@@ -703,15 +760,211 @@ function QM:CreateRing()
     local label = art:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     label:SetPoint("TOP", art, "CENTER", 0, -(RADIUS + CHIP_SIZE / 2 + 22))
     label:SetShadowOffset(1, -1)
-    self.ringLabel = label
+    wheel.label = label
     local hint = art:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     hint:SetPoint("TOP", label, "BOTTOM", 0, -2)
     hint:SetWidth(220)
     hint:SetJustifyH("CENTER")
     hint:SetShadowOffset(1, -1)
-    self.ringHint = hint
+    wheel.hint = hint
+
+    -- 环内右键关闭：铺满整个环、位于芯片下方。芯片上方右键会走 OnClick 的
+    -- 安全后处理，同样收起环，且不会执行标记动作。
+    local close = CreateFrame("Button", name .. "Close", wheel, "SecureHandlerClickTemplate")
+    close:SetAllPoints(wheel)
+    close:SetFrameLevel(wheel:GetFrameLevel())
+    close:RegisterForClicks("RightButtonUp")
+    close:SetFrameRef("wheel", wheel)
+    close:SetAttribute("_onclick", [[self:GetFrameRef("wheel"):Hide()]])
+    wheel.close = close
+
+    for index = 1, 8 do
+        local angle = math.rad(90 - (index - 1) * 45)
+        local px = math.cos(angle) * RADIUS
+        local py = math.sin(angle) * RADIUS
+
+        local okButton, button = pcall(CreateFrame, "Button",
+            name .. "Marker" .. index, wheel, "SecureActionButtonTemplate")
+        if not okButton or not button then return nil end
+        button:SetSize(CHIP_SIZE, CHIP_SIZE)
+        button:RegisterForClicks("AnyUp")
+        button:SetAttribute("useOnKeyDown", false)
+        -- 修饰键不应改变动作的目标
+        button:SetAttribute("checkselfcast", false)
+        button:SetAttribute("checkfocuscast", false)
+        button:SetPoint("CENTER", wheel, "CENTER", px, py)
+        button:SetFrameLevel(wheel:GetFrameLevel() + 2)
+        button.Icon = button:CreateTexture(nil, "ARTWORK")
+        button.Icon:SetAllPoints()
+
+        if mode == "unit" then
+            -- 双击/按键打开前已经把目标锁好，环上的按钮统一作用于 target
+            SetUnitMarkAction(button, index, "target")
+            button:HookScript("OnClick", function()
+                VerifyUnitMark(index)
+                closeAfterClick()
+            end)
+        else
+            SetGroundMarkAction(button, GROUND_MAP[index])
+            button:HookScript("OnClick", closeAfterClick)
+        end
+        setMarkerIcon(button.Icon, index)
+        DecorateChip(button, index)
+        wheel:WrapScript(button, "OnClick", "return nil, true", WHEEL_CLOSE_POST)
+        wheel.buttons[index] = button
+    end
+
+    local okCenter, center = pcall(CreateFrame, "Button",
+        name .. "Center", wheel, "SecureActionButtonTemplate")
+    if not okCenter or not center then return nil end
+    center:SetSize(CENTER_SIZE, CENTER_SIZE)
+    center:RegisterForClicks("AnyUp")
+    center:SetAttribute("useOnKeyDown", false)
+    center:SetAttribute("checkselfcast", false)
+    center:SetAttribute("checkfocuscast", false)
+    center:SetPoint("CENTER", wheel, "CENTER", 0, 0)
+    center:SetFrameLevel(wheel:GetFrameLevel() + 2)
+    center.Icon = center:CreateTexture(nil, "ARTWORK")
+    center.Icon:SetAllPoints()
+    if mode == "unit" then
+        SetSecureAction(center, "raidtarget", { action = "clear-all" })
+    else
+        SetClearWorldMarkerAction(center)
+    end
+    DecorateCenter(center)
+    center:HookScript("OnClick", closeAfterClick)
+    wheel:WrapScript(center, "OnClick", "return nil, true", WHEEL_CLOSE_POST)
+    wheel.center = center
+
+    wheel:SetScript("OnShow", function() QM:OnWheelShown(mode) end)
+    wheel:SetScript("OnHide", function() QM:OnWheelHidden(mode) end)
+    wheel:SetScript("OnUpdate", function(_, elapsed) QM:OnWheelUpdate(mode, elapsed) end)
+
+    return wheel
+end
+
+local function CreateController(name, onclick, unitWheel, worldWheel)
+    local ok, button = pcall(CreateFrame, "Button", name, UIParent, "SecureHandlerClickTemplate")
+    if not ok or not button then return nil end
+    button:SetSize(0, 0)
+    button:RegisterForClicks("AnyUp")
+    button:SetAttribute("useOnKeyDown", false)
+    button:SetFrameRef("unit", unitWheel)
+    button:SetFrameRef("world", worldWheel)
+    button:SetAttribute("_onclick", onclick)
+    button:SetAttribute("enabled", false)
+    return button
+end
+
+-- 把模块开关、三个双击槽位里哪些配了「标记环」、世界光柱可用性写进安全属性。
+-- 安全属性只能在战斗外改，战斗中推迟到 PLAYER_REGEN_ENABLED。
+function QM:ApplyCombatRings()
+    if inCombat() then
+        self.combatApplyPending = true
+        return
+    end
+    self.combatApplyPending = nil
+    local controller = self.combatController
+    if not controller then return end
+
+    local enabled = IsEnabled()
+    controller:SetAttribute("enabled", enabled)
+    controller:SetAttribute("ringDefault", GetAction() == "markRing")
+    controller:SetAttribute("ringAlt", GetAltAction() == "markRing")
+    controller:SetAttribute("ringCtrl", GetCtrlAction() == "markRing")
+    controller:SetAttribute("ringShift", GetShiftAction() == "markRing")
+
+    local worldEnabled = enabled and HasWorldMarkerAction() and InGroupOrRaid()
+    if self.worldController then
+        self.worldController:SetAttribute("enabled", worldEnabled)
+    end
+
+    if not enabled then
+        self:HideRing()
+    elseif not worldEnabled and self.worldWheel and self.worldWheel:IsShown() then
+        -- 离开队伍后光柱不再可用，收起已打开的光柱环
+        self.worldWheel:Hide()
+    end
+end
+
+-- 原生目标框体双击只在战斗中接管；双开/第三方 UI 占用时静默跳过。
+function QM:InstallTargetDoubleClick()
+    if inCombat() then return end
+    local controller = self.combatController
+    if not controller then return end
+    local frame = _G.TargetFrame
+    if not frame then return end
+    -- 按框体记录；重载或第三方 UI 换掉 TargetFrame 后会重新挂钩
+    if self.targetHooked == frame then return end
+    if type(frame.IsForbidden) == "function" then
+        local ok, forbidden = pcall(frame.IsForbidden, frame)
+        if not ok or forbidden then return end
+    end
+    if type(frame.HasScript) ~= "function" or not frame:HasScript("OnDoubleClick") then return end
+    if type(frame.IsProtected) == "function" then
+        local ok, protected = pcall(frame.IsProtected, frame)
+        if not ok or not protected then return end
+    end
+    local ok = pcall(controller.WrapScript, controller, frame,
+        "OnDoubleClick", TARGET_RING_PRE, OPEN_UNIT_POST)
+    if ok then self.targetHooked = frame end
+end
+
+function QM:CreateRing()
+    if self.unitWheel and self.worldWheel and self.combatController then return true end
+    if self.secureUnavailable or inCombat() then return false end
+
+    local okUnit, unitWheel = pcall(CreateWheel, UNIT_WHEEL, "unit", 11)
+    local okWorld, worldWheel = pcall(CreateWheel, WORLD_WHEEL, "ground", 11)
+    if not okUnit or not unitWheel or not okWorld or not worldWheel then
+        self.secureUnavailable = true
+        return false
+    end
+    self.unitWheel, self.worldWheel = unitWheel, worldWheel
+    self.unitButtons, self.groundButtons = unitWheel.buttons, worldWheel.buttons
+    self.clearUnitButton, self.clearGroundButton = unitWheel.center, worldWheel.center
+
+    local okController, controller = pcall(CreateController,
+        UNIT_TOGGLE, UNIT_TOGGLE_ONCLICK, unitWheel, worldWheel)
+    if not okController or not controller then
+        self.secureUnavailable = true
+        return false
+    end
+    self.combatController = controller
+
+    -- 绑定：安全动作先选中 mouseover，再由后处理打开目标环
+    local okMouseover, mouseover = pcall(CreateFrame, "Button",
+        MOUSEOVER_OPEN, UIParent, "SecureActionButtonTemplate")
+    if not okMouseover or not mouseover then
+        self.secureUnavailable = true
+        return false
+    end
+    mouseover:SetSize(0, 0)
+    mouseover:RegisterForClicks("AnyUp")
+    mouseover:SetAttribute("useOnKeyDown", false)
+    mouseover:SetAttribute("type1", "target")
+    mouseover:SetAttribute("*type1", "target")
+    mouseover:SetAttribute("unit", "mouseover")
+    mouseover:SetAttribute("checkselfcast", false)
+    mouseover:SetAttribute("checkfocuscast", false)
+    self.mouseoverOpen = mouseover
+    local okWrap = pcall(controller.WrapScript, controller, mouseover,
+        "OnClick", MOUSEOVER_RING_PRE, OPEN_UNIT_POST)
+    if not okWrap then
+        self.secureUnavailable = true
+        return false
+    end
+
+    local okWorldController, worldController = pcall(CreateController,
+        WORLD_TOGGLE, WORLD_TOGGLE_ONCLICK, unitWheel, worldWheel)
+    if not okWorldController or not worldController then
+        self.secureUnavailable = true
+        return false
+    end
+    self.worldController = worldController
 
     -- 双击单位后先把 mouseover 锁成 target，保证环上的按钮作用于双击时的单位
+    local frameLevel = 21
     local locker = createSecureButton(UIParent, 1, frameLevel)
     if not locker then self.secureUnavailable = true return false end
     SetMacroAction(locker, "/target mouseover")
@@ -723,8 +976,6 @@ function QM:CreateRing()
     -- 双击时只做「移到光标下 + 显示 + 启用鼠标」，不再临时改属性。
     -- 信号只能走 /ping 宏（本客户端只认硬件点击）；标记走 raidtarget 安全动作，
     -- 标记环外的情况再由 SetRaidTarget 补发。
-    -- 尺寸 120 比双击距离（38）大，给两次点击之间的小幅移动留余量。
-    -- 所有直接点击按钮共用一个普通（非安全）锚点，双击时只移动锚点
     local directAnchor = CreateFrame("Frame", nil, UIParent)
     directAnchor:SetSize(1, 1)
     directAnchor:SetPoint("CENTER", UIParent, "BOTTOMLEFT", -10000, -10000)
@@ -736,8 +987,6 @@ function QM:CreateRing()
     self.pingButton = CreateDirectButton(pingText, frameLevel, directAnchor)
     if not self.pingButton then self.secureUnavailable = true return false end
 
-    -- 信号按钮只发信号；标记由各自的安全按钮执行，点击后再用 API 兜底补发。
-    -- 安全按钮一次点击只能执行一种动作，不能把 /tm 拼进同一条宏。
     self.markButtons = {}
     for index = 1, 8 do
         local markButton = CreateMarkButton(index, frameLevel, directAnchor)
@@ -746,64 +995,19 @@ function QM:CreateRing()
     end
     self.directButton = self.pingButton
 
-    self.unitButtons = {}
-    self.groundButtons = {}
-
-    for index = 1, 8 do
-        local angle = math.rad(90 - (index - 1) * 45)
-        local px = math.cos(angle) * RADIUS
-        local py = math.sin(angle) * RADIUS
-
-        local ub = createSecureButton(UIParent, CHIP_SIZE, frameLevel)
-        if not ub then self.secureUnavailable = true return false end
-        -- 双击时已经把目标锁成双击的单位，环上的按钮统一作用于 target
-        SetUnitMarkAction(ub, index, "target")
-        ub:SetPoint("CENTER", ring, "CENTER", px, py)
-        setMarkerIcon(ub.Icon, index)
-        DecorateChip(ub, index)
-        ub:HookScript("OnClick", function()
-            VerifyUnitMark(index)
-            closeAfterClick()
-        end)
-        self.unitButtons[index] = ub
-
-        local marker = GROUND_MAP[index]
-        local gb = createSecureButton(UIParent, CHIP_SIZE, frameLevel)
-        if not gb then self.secureUnavailable = true return false end
-        SetGroundMarkAction(gb, marker)
-        gb:SetPoint("CENTER", ring, "CENTER", px, py)
-        setMarkerIcon(gb.Icon, index)
-        DecorateChip(gb, index)
-        gb:HookScript("OnClick", closeAfterClick)
-        self.groundButtons[index] = gb
-    end
-
-    local cu = createSecureButton(UIParent, CENTER_SIZE, frameLevel)
-    if not cu then self.secureUnavailable = true return false end
-    SetSecureAction(cu, "raidtarget", { action = "clear-all" })
-    cu:SetPoint("CENTER", ring, "CENTER", 0, 0)
-    DecorateCenter(cu)
-    cu:HookScript("OnClick", closeAfterClick)
-    self.clearUnitButton = cu
-
-    local cg = createSecureButton(UIParent, CENTER_SIZE, frameLevel)
-    if not cg then self.secureUnavailable = true return false end
-    SetClearWorldMarkerAction(cg)
-    cg:SetPoint("CENTER", ring, "CENTER", 0, 0)
-    DecorateCenter(cg)
-    cg:HookScript("OnClick", closeAfterClick)
-    self.clearGroundButton = cg
-
+    self:ApplyCombatRings()
+    self:InstallTargetDoubleClick()
     return true
 end
 
 function QM:HoveredIndex()
-    if not self.overlay or not self.overlay:IsShown() then return nil end
+    local wheel = WheelFor(self, self.mode)
+    if not wheel or not wheel:IsShown() then return nil end
     if not GetCursorPosition then return nil end
     local x, y = GetCursorPosition()
     local scale = UIParent:GetEffectiveScale()
     x, y = x / scale, y / scale
-    local list = ModeButtons(self, self.mode)
+    local list = wheel.buttons
     if not list then return nil end
     local hit2 = HIT_RADIUS * HIT_RADIUS
     for index, button in ipairs(list) do
@@ -817,9 +1021,10 @@ end
 
 -- 光标是否落在中心按钮上；和图标一样，用圆形判定而不是按钮矩形
 function QM:CenterHovered()
-    if not self.overlay or not self.overlay:IsShown() then return false end
+    local wheel = WheelFor(self, self.mode)
+    if not wheel or not wheel:IsShown() then return false end
     if not GetCursorPosition then return false end
-    local center = ModeCenter(self, self.mode)
+    local center = wheel.center
     if not center or not center:IsShown() then return false end
     local bx, by = center:GetCenter()
     if not bx then return false end
@@ -832,7 +1037,8 @@ end
 
 -- 环下方显示当前环的用途；悬停在图标或中心时改成对应动作
 function QM:UpdateRingLabel(hovered, overCenter)
-    local label, hint = self.ringLabel, self.ringHint
+    local wheel = WheelFor(self, self.mode)
+    local label, hint = wheel and wheel.label, wheel and wheel.hint
     if not label or not hint then return end
     local ground = self.mode == "ground"
     if hovered then
@@ -851,63 +1057,123 @@ function QM:UpdateRingLabel(hovered, overCenter)
     end
 end
 
-function QM:OnUpdate(elapsed)
-    if not self.mode then return end
+-- 环显示时刷新状态。安全片段在战斗中调用 Show 也会走到这里；
+-- 这里只改变量和非受保护的视觉属性，不碰受保护动作。
+function QM:OnWheelShown(mode)
+    local wheel = WheelFor(self, mode)
+    if not wheel then return end
+    self.mode = mode
+    self.openedAt = GetTime()
+    self.nextHoverAt = 0
+    self.hoveredIndex = nil
+    self.centerHovered = nil
+    self.labelHovered, self.labelCenter = nil, nil
+
+    if wheel.art then
+        wheel.art:SetAlpha(1)
+        wheel.art:SetScale(1)
+    end
+    for _, button in ipairs(wheel.buttons or {}) do button:SetAlpha(1) end
+    if wheel.center then wheel.center:SetAlpha(1) end
+
+    if not inCombat() then
+        -- 战斗外保留原有的展开动画
+        if wheel.art then
+            wheel.art:SetAlpha(0)
+            wheel.art:SetScale(0.85)
+        end
+        for _, button in ipairs(wheel.buttons or {}) do button:SetAlpha(0.25) end
+        if wheel.center then wheel.center:SetAlpha(0) end
+        self.openAnimation = self.openedAt
+    else
+        self.openAnimation = nil
+    end
+    self:UpdateRingLabel(nil, false)
+end
+
+function QM:OnWheelHidden(mode)
+    local wheel = WheelFor(self, mode)
+    if wheel then
+        if wheel.art then
+            wheel.art:SetAlpha(1)
+            wheel.art:SetScale(1)
+        end
+        for _, button in ipairs(wheel.buttons or {}) do
+            button:SetAlpha(1)
+            tintButton(button, false)
+        end
+        if wheel.center then
+            wheel.center:SetAlpha(1)
+            SetCenterHover(wheel.center, false)
+        end
+    end
+    if self.mode == mode then
+        self.mode, self.openedAt, self.openAnimation = nil, nil, nil
+        self.hoveredIndex, self.centerHovered = nil, nil
+        self.labelHovered, self.labelCenter = nil, nil
+    end
+end
+
+function QM:OnWheelUpdate(mode, elapsed)
+    if self.mode ~= mode then return end
+    local wheel = WheelFor(self, mode)
+    if not wheel or not wheel:IsShown() then return end
     local now = GetTime()
 
-    local list = ModeButtons(self, self.mode)
-    if not list then return end
-
-    -- 战斗中收不掉环（不能隐藏、不能关鼠标），自动关闭推迟到脱战之后
-    if not inCombat() and now - self.openedAt > AUTO_CLOSE_SECONDS then
+    -- 战斗中收不掉环；自动关闭暂停，脱战后由 PLAYER_REGEN_ENABLED 重新计时
+    if not inCombat() and self.openedAt and now - self.openedAt > AUTO_CLOSE_SECONDS then
         self:HideRing()
         return
     end
 
     if self.openAnimation then
-        -- 展开动画只改透明度和视觉层的缩放：鼠标在 ShowRing 时已经启用，
-        -- 这样动画中途进入战斗也不会去碰受保护的 EnableMouse
+        -- 展开动画只改透明度和视觉层缩放
+        local list = wheel.buttons
         local t = math.min(1, (now - self.openAnimation) / OPEN_SECONDS)
         local eased = 1 - (1 - t) * (1 - t) * (1 - t)
-        for _, button in ipairs(list) do
-            button:SetAlpha(0.3 + 0.7 * eased)
+        if list then
+            for _, button in ipairs(list) do
+                button:SetAlpha(0.3 + 0.7 * eased)
+            end
         end
-        local center = ModeCenter(self, self.mode)
-        if center then
-            center:SetAlpha(eased)
-        end
-        if self.ringArt then
-            self.ringArt:SetAlpha(eased)
-            self.ringArt:SetScale(0.85 + 0.15 * eased)
+        if wheel.center then wheel.center:SetAlpha(eased) end
+        if wheel.art then
+            wheel.art:SetAlpha(eased)
+            wheel.art:SetScale(0.85 + 0.15 * eased)
         end
         if t >= 1 then
             self.openAnimation = nil
-            for _, button in ipairs(list) do button:SetAlpha(1) end
-            if center then center:SetAlpha(1) end
-            if self.ringArt then
-                self.ringArt:SetAlpha(1)
-                self.ringArt:SetScale(1)
+            if list then
+                for _, button in ipairs(list) do button:SetAlpha(1) end
+            end
+            if wheel.center then wheel.center:SetAlpha(1) end
+            if wheel.art then
+                wheel.art:SetAlpha(1)
+                wheel.art:SetScale(1)
             end
         end
         return
     end
 
-    self.nextHoverAt = self.nextHoverAt + elapsed
+    self.nextHoverAt = (self.nextHoverAt or 0) + elapsed
     if self.nextHoverAt < HOVER_UPDATE then return end
     self.nextHoverAt = 0
 
     local hovered = self:HoveredIndex()
     if hovered ~= self.hoveredIndex then
         self.hoveredIndex = hovered
-        for index, button in ipairs(list) do
-            tintButton(button, index == hovered)
+        local list = wheel.buttons
+        if list then
+            for index, button in ipairs(list) do
+                tintButton(button, index == hovered)
+            end
         end
     end
 
     local overCenter = self:CenterHovered()
     if overCenter ~= self.centerHovered then
         self.centerHovered = overCenter
-        SetCenterHover(ModeCenter(self, self.mode), overCenter)
+        SetCenterHover(wheel.center, overCenter)
     end
 
     if hovered ~= self.labelHovered or overCenter ~= self.labelCenter then
@@ -916,64 +1182,19 @@ function QM:OnUpdate(elapsed)
     end
 end
 
+-- 战斗外的双击/单击手势在这里打开环；战斗中的打开由安全片段完成。
 function QM:ShowRing(mode, x, y)
     if inCombat() or not IsEnabled() then return end
     if mode == "ground" and not InGroupOrRaid() then return end
     if not self:CreateRing() then return end
+    local wheel = WheelFor(self, mode)
+    if not wheel then return end
+
     self:HideRing()
-
     local scale = UIParent:GetEffectiveScale()
-    local uiX, uiY = x / scale, y / scale
-
-    self.ring:ClearAllPoints()
-    self.ring:SetPoint("CENTER", UIParent, "BOTTOMLEFT", uiX, uiY)
-    self.ring:Show()
-
-    self.mode = mode
-    if self.ringArt then
-        self.ringArt:SetAlpha(0)
-        self.ringArt:SetScale(0.85)
-    end
-    self.hoveredIndex = nil
-    self.centerHovered = nil
-    self.labelHovered, self.labelCenter = nil, nil
-    self:UpdateRingLabel(nil, false)
-
-    local list = ModeButtons(self, mode)
-    local center = ModeCenter(self, mode)
-
-    -- 收起另一种环的按钮和中心键，避免残留按钮抢走这次点击
-    for _, other in ipairs({ "unit", "ground" }) do
-        if other ~= mode then
-            local otherList = ModeButtons(self, other)
-            if otherList then
-                for _, button in ipairs(otherList) do hideButton(button) end
-            end
-        end
-    end
-    if mode ~= "unit" then hideButton(self.clearUnitButton) end
-    if mode ~= "ground" then hideButton(self.clearGroundButton) end
-
-    -- 鼠标在打开时就启用：展开动画只改透明度。这样即使展开到一半进入战斗，
-    -- 环上的按钮也已经可以点击（战斗中再也改不了鼠标状态）
-    for _, button in ipairs(list) do
-        button:SetAlpha(0.25)
-        button:SetScale(1)
-        button:EnableMouse(true)
-        button:Show()
-    end
-    if center then
-        center:SetAlpha(0)
-        center:EnableMouse(true)
-        center:Show()
-    end
-
-    self.overlay:Show()
-    self.openedAt = GetTime()
-    self.openAnimation = self.openedAt
-    self.nextHoverAt = 0
-    self.hoveredIndex = nil
-    self.overlay:SetScript("OnUpdate", function(_, e) QM:OnUpdate(e) end)
+    wheel:ClearAllPoints()
+    wheel:SetPoint("CENTER", UIParent, "BOTTOMLEFT", x / scale, y / scale)
+    wheel:Show()
 end
 
 -- ---------------------------------------------------------------------------
@@ -1246,6 +1467,66 @@ function QM:RestoreHoldPingMode()
     local text = ok and Plain(current) or nil
     if text ~= nil and tostring(text) == "0" then
         pcall(_G.SetCVar, "pingMode", mode)
+    end
+end
+
+-- ---------------------------------------------------------------------------
+-- 按键：向鼠标指向目标发信号
+-- ---------------------------------------------------------------------------
+-- 游戏按键设置里的「向鼠标指向目标发信号」由 Bindings.xml 映射到这个零尺寸的
+-- 安全按钮。安全按钮才能在战斗中由硬件按键执行 /ping；普通 Lua 在战斗中
+-- 发聊天命令不可靠。宏的 @mouseover 在按下按键的那一刻由客户端解析。
+local pingMouseButton
+
+local function CreatePingMouseButton()
+    if pingMouseButton then return pingMouseButton end
+    local ok, button = pcall(CreateFrame, "Button", PING_MOUSE_BUTTON,
+        UIParent, "SecureActionButtonTemplate")
+    if not ok or not button then return nil end
+    button:SetSize(0, 0)
+    button:SetFrameStrata("FULLSCREEN_DIALOG")
+    button:RegisterForClicks("AnyUp")
+    button:SetAttribute("useOnKeyDown", false)
+    -- 不让自动施法的自身/焦点规则改写目标：宏里已经写死了 mouseover
+    button:SetAttribute("checkselfcast", false)
+    button:SetAttribute("checkfocuscast", false)
+    button:Show()
+    pingMouseButton = button
+    return button
+end
+
+-- 安全属性只能脱战修改；战斗中的开关推迟到 PLAYER_REGEN_ENABLED。
+local PING_MOUSE_ATTRS = {
+    "type1", "*type1", "type", "macrotext1", "*macrotext1", "macrotext",
+    "unit1", "*unit1", "unit", "marker1", "*marker1", "marker",
+    "action1", "*action1", "action",
+}
+
+local function ClearPingMouseAction(button)
+    for _, name in ipairs(PING_MOUSE_ATTRS) do
+        button:SetAttribute(name, nil)
+    end
+end
+
+-- 模块开启且信号系统可用时发送 ping；信号系统关闭时沿用模块的统一策略，
+-- 退化成给鼠标指向目标上「默认标记」。模块关闭时按钮没有任何动作。
+function QM:ApplyMouseoverPing()
+    if inCombat() then
+        self.mouseoverPingPending = true
+        return
+    end
+    self.mouseoverPingPending = nil
+    local button = CreatePingMouseButton()
+    if not button then return end
+    ClearPingMouseAction(button)
+    if not IsEnabled() then return end
+    if PingSystemEnabled() then
+        SetMacroAction(button, PingCommand() .. " [@mouseover,exists] " .. PING_TYPE)
+    elseif HasRaidTargetAction() then
+        SetUnitMarkAction(button, GetDefaultMarker(), "mouseover")
+    else
+        -- 没有原生标记动作时才退回命令；这里仍限定 mouseover，避免标到当前目标
+        SetMacroAction(button, "/tm [@mouseover,exists] " .. GetDefaultMarker())
     end
 end
 
@@ -1851,22 +2132,41 @@ end
 
 local events = CreateFrame("Frame")
 events:RegisterEvent("PLAYER_LOGIN")
+events:RegisterEvent("PLAYER_ENTERING_WORLD")
+events:RegisterEvent("GROUP_ROSTER_UPDATE")
 events:RegisterEvent("PLAYER_REGEN_DISABLED")
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
 events:RegisterEvent("MODIFIER_STATE_CHANGED")
-events:SetScript("OnEvent", function(self, event)
+events:RegisterEvent("CVAR_UPDATE")
+events:SetScript("OnEvent", function(self, event, arg1)
     if event == "PLAYER_LOGIN" then
         self:UnregisterEvent("PLAYER_LOGIN")
-        if IsEnabled() and not inCombat() then
+        if not inCombat() then
             QM:CreateRing()
             QM:HideRing()
+            QM:InstallTargetDoubleClick()
         end
+        QM:ApplyCombatRings()
         QM:ApplyNativeSignal()
+        QM:ApplyMouseoverPing()
+    elseif event == "PLAYER_ENTERING_WORLD" then
+        -- 进副本/战场/重载后补齐安全环和绑定；战斗中创建会失败，脱战再补
+        if not inCombat() then
+            QM:CreateRing()
+            QM:InstallTargetDoubleClick()
+            QM:ApplyCombatRings()
+        end
+    elseif event == "GROUP_ROSTER_UPDATE" then
+        -- 世界光柱只在队伍/团队中可用，队伍变化时刷新安全开关
+        QM:ApplyCombatRings()
+    elseif event == "CVAR_UPDATE" then
+        -- 信号系统开关变化时切换按键动作（战斗中推迟到脱战）
+        if arg1 == "enablePings" then QM:ApplyMouseoverPing() end
     elseif event == "MODIFIER_STATE_CHANGED" then
         if IsEnabled() then QM:SyncNativeSignalFrames() end
     elseif event == "PLAYER_REGEN_DISABLED" then
-        -- 已经打开的标记环继续保留：环上的按钮是安全按钮，战斗中的硬件点击
-        -- 仍然能执行标记。战斗中无法移动/展开环，收起请求推迟到脱战。
+        -- 已经打开的环继续保留：环上的按钮是安全按钮，战斗中的硬件点击
+        -- 仍然能执行标记。战斗内由安全片段开环/关环，Lua 侧的收起请求推迟到脱战。
         QM:DisarmPing()
         QM.nativeWatchToken = nil
     elseif event == "PLAYER_REGEN_ENABLED" then
@@ -1874,6 +2174,11 @@ events:SetScript("OnEvent", function(self, event)
         QM:DisarmPing()
         QM:FlushNativeClear()
         if QM.nativeApplyPending then QM:ApplyNativeSignal() end
+        if QM.mouseoverPingPending then QM:ApplyMouseoverPing() end
+        -- 战斗里改不了安全属性；如果模块是在战斗中才打开/加载的，脱战后补建安全环
+        QM:CreateRing()
+        QM:ApplyCombatRings()
+        QM:InstallTargetDoubleClick()
         -- 战斗里松开修饰键时改不了框体鼠标状态，脱战后按当前按键状态补齐
         QM:SyncNativeSignalFrames()
         if QM.closePending then
@@ -1925,6 +2230,8 @@ local function BuildQuickMarkPanel(parent)
         return CreateDropdown(parent, 82, y, 170, tip, EFFECT_OPTIONS, getValue,
             function(key)
                 setOption(key)
+                -- 双击槽位决定战斗中哪些手势能打开安全环
+                QM:ApplyCombatRings()
                 -- 同一修饰键的双击和信号盘不能共存：选了双击效果就关掉信号盘
                 if slot and key ~= DISABLED_EFFECT and GetClickAction(slot) == NATIVE_EFFECT then
                     SetOption("click" .. slot.key, DISABLED_EFFECT)
@@ -1958,8 +2265,10 @@ local function BuildQuickMarkPanel(parent)
             function(key)
                 SetOption("click" .. slot.key, key)
                 if key == NATIVE_EFFECT then
+                    -- 信号盘会清掉同一修饰键的双击槽位，环的准入权限也跟着变
                     SetOption(slot.option, DISABLED_EFFECT)
                 end
+                QM:ApplyCombatRings()
                 QM:ApplyNativeSignal()
                 if UpdatePanel then UpdatePanel() end
             end)
@@ -1972,6 +2281,8 @@ local function BuildQuickMarkPanel(parent)
         function() return tostring(GetDefaultMarker()) end,
         function(key)
             SetOption("defaultMarker", tonumber(key))
+            -- 信号系统关闭时按键会退化成默认标记，改标记后同步更新按键动作
+            QM:ApplyMouseoverPing()
         end)
 
     UpdatePanel = function()
@@ -1995,12 +2306,17 @@ local function SetModuleEnabled(enabled)
         QM:DisarmPing()
         -- 撤掉信号盘的常驻绑定并恢复 pingMode（战斗中自动推迟到战斗结束）
         QM:ApplyNativeSignal()
+        QM:ApplyMouseoverPing()
+        QM:ApplyCombatRings()
         return
     end
     if not inCombat() then
         QM:CreateRing()
+        QM:InstallTargetDoubleClick()
     end
     QM:ApplyNativeSignal()
+    QM:ApplyMouseoverPing()
+    QM:ApplyCombatRings()
 end
 
 local MODULE_TIP = "双击世界中的单位、单位框体或姓名板执行所选效果，可选"
@@ -2011,19 +2327,23 @@ local MODULE_TIP = "双击世界中的单位、单位框体或姓名板执行所
     .. "在队伍或团队中双击空地会打开世界标记光柱环，点选后把光柱放到双击的位置；"
     .. "不在队伍或团队中时不响应。"
     .. "标记环单击空地、再次双击或 8 秒后自动关闭。"
-    .. "战斗中双击不响应，也无法新开标记环；但战斗前打开且尚未关闭的环会保留，"
-    .. "环上的按钮战斗中仍可点击。"
+    .. "战斗中改用安全环：目标框体双击（该槽位设为“标记环”时）、"
+    .. "按键绑定「切换目标标记环」或「选中鼠标指向目标并打开标记环」都能打开，"
+    .. "队伍/团队中还有「切换世界光柱环」绑定；环内右键可关闭。"
     .. "\n\n在设置里还可以给 Alt/Ctrl/Shift 单击单独配置效果。"
     .. "普通效果只在战斗外触发，而且会稍慢一步生效。"
     .. "单击还能选“信号盘”：按住该修饰键左键单击，点一下发送信号，"
     .. "按住不动打开信号盘，移动鼠标选择后松开；这个效果由游戏直接响应。"
     .. "选择“信号盘”后，该键的双击效果会自动关闭，避免单击和双击互相影响。"
+    .. "\n\n在游戏按键设置里可以为「向鼠标指向目标发信号」绑定快捷键："
+    .. "不需要先锁定目标，战斗中也能用；信号系统关闭时会改用默认标记。"
+    .. "同一分类下还有三个安全环绑定，默认都不分配按键。"
     .. "\n\n右侧齿轮可设置四个双击选项、三个修饰键单击和“默认标记”使用的标记。"
 
 -- 设置页顶部不再放功能说明，只在信号系统关闭时显示红色警告
 local function GetPanelDesc()
     if PingSystemEnabled() then return "" end
-    return "|cffff2020信号系统未开启：“信号”和“信号盘”都会改用默认标记。"
+    return "|cffff2020信号系统未开启：“信号”“按键发送信号”和“信号盘”都会改用默认标记。"
         .. "可在 设置选项 → 游戏功能 → 信号系统 中开启。|r"
 end
 
@@ -2031,7 +2351,7 @@ end
 local function GetModuleTip()
     if PingSystemEnabled() then return MODULE_TIP end
     return MODULE_TIP
-        .. "\n\n|cffff2020检测到信号系统未开启：“信号”和“信号盘”"
+        .. "\n\n|cffff2020检测到信号系统未开启：“信号”“按键发送信号”和“信号盘”"
         .. "都会自动改用默认标记。"
         .. "可在 设置选项 → 游戏功能 → 信号系统 中开启。|r"
 end
@@ -2059,6 +2379,10 @@ NS.RegisterModule({
         end
         -- 信号盘被重置掉：常驻绑定和 pingMode 一起撤掉
         QM:ApplyNativeSignal()
+        -- 默认标记可能变了，同步按键的退化动作
+        QM:ApplyMouseoverPing()
+        -- 双击槽位恢复默认，战斗中开环的手势权限跟着刷新
+        QM:ApplyCombatRings()
         if UpdatePanel then UpdatePanel() end
     end,
     onToggle = SetModuleEnabled,

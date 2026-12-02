@@ -1,7 +1,10 @@
 -- LeatrixPlusExt 模块：专业冷却监控（账号级）
 -- 精简移植自独立插件 CraftCD / ProfCooldowns，只保留固定五条冷却：
---   奥金转化、元素转化（多条合并成一行）、月布、盐罐、Dedicated Study。
--- 列表直接内嵌在齿轮配置页里；不提供独立窗口、小地图按钮、提前预警和未知配方发现。
+--   奥金转化、元素转化（多条合并成一行）、月布、筛盐器、钻研（Dedicated Study）。
+-- 列表内嵌在齿轮配置页里；冷却到点时弹出一个汇总提醒窗口（可拖动），
+-- 点右上角 × 可以选择处理方式（已经用了 / 稍后再提醒 / 不再提醒这一项），
+-- 选中后窗口自动关闭。
+-- 没有小地图按钮、提前预警和未知配方发现。
 --
 -- 冷却读取分三级，精度从高到低：
 --   auth  专业窗口的精确剩余时间（本客户端确认会报告冷却时，冷却结束也按精确处理）
@@ -57,18 +60,21 @@ local SLOTS = {
     -- 工程也能做一个同名配方，所以只有精确法术 ID 才能触发估算（见 OnTrackedCast）。
     {
         key = "salt",
-        name = "盐罐",
+        name = "筛盐器",
         item = 15846,
         spells = { 19566 },
         dur = 71 * H,
-        names = { "salt shaker", "refined deeprock salt", "盐罐", "精炼的深岩之盐", "精炼深岩之盐" },
+        names = { "salt shaker", "refined deeprock salt", "筛盐器", "盐罐",
+                  "精炼的深岩之盐", "精炼深岩之盐" },
     },
     {
+        -- 显示名优先用客户端里的法术名（见 ResolveNames），这里只是中文兜底
+        -- Dedicated Study 的官方中文名是「钻研」（繁体客户端写作「鑽研」）
         key = "study",
-        name = "Dedicated Study",
+        name = "钻研",
         spells = { 1225469 },
         dur = 23 * H,
-        names = { "dedicated study", "专注研习" },
+        names = { "dedicated study", "钻研", "鑽研", "专注研习" },
     },
 }
 
@@ -147,15 +153,30 @@ local me, meKey        -- 当前角色的记录
 local started = false
 local sessionStart
 local alerted = {}
+local muted = {}           -- 「稍后再提醒」：本次登录不再提醒的条目
 local reportedLogin = false
 local scanAfterCombat = false
 local dirty = false
 
 local panelRefresh
 local Start, Stop
+local ResolveNames        -- 定义在 SpellName 之后
 
 local function Enabled()
     return DB.profCooldowns ~= false
+end
+
+-- 三个提醒开关，都是默认开启
+local function AlertWindowOn()
+    return DB.profCooldownsAlertWindow ~= false
+end
+
+local function ChatAlertOn()
+    return DB.profCooldownsChatAlert ~= false
+end
+
+local function AskReasonOn()
+    return DB.profCooldownsAskReason ~= false
 end
 
 local function Data()
@@ -169,9 +190,11 @@ local function Data()
     if type(data.learnedIDs) ~= "table" then data.learnedIDs = {} end
     if type(data.apiSeen) ~= "table" then data.apiSeen = {} end
     PCD = data
+    if ResolveNames then ResolveNames() end
     return data
 end
 
+-- 勾选只控制提醒（弹窗和聊天）；记录和列表始终包含全部五项
 local function SlotShown(slot)
     if not PCD then return true end
     local value = PCD.show[slot.key]
@@ -286,6 +309,26 @@ local function SpellName(spellID)
         local name = Try(GetSpellInfo, spellID)
         if type(name) == "string" then return name end
     end
+end
+
+-- 「Dedicated Study」的显示名：优先用客户端里的法术名（中文），
+-- 客户端给不出中文时保留 SLOTS 里的中文兜底名。
+local namesResolved = false
+ResolveNames = function()
+    if namesResolved then return end
+    local slot = SPELL_SLOT[1225469]
+    if not slot then return end
+    local name = SpellName(1225469)
+    if type(name) ~= "string" or name == "" then return end
+    -- 去掉法术链接的颜色代码
+    local plain = name:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    plain = plain:gsub("^%s+", "")
+    plain = plain:gsub("%s+$", "")
+    if plain == "" then return end
+    if plain:find("[\128-\255]") then
+        slot.name = plain
+    end
+    namesResolved = true
 end
 
 -- 记住按名字匹配到的新法术 ID（Forever 如果改过 ID，下次直接按 ID 匹配）
@@ -637,7 +680,8 @@ local function LastSeenText(c)
     return "上次在线 " .. FormatTime(ago) .. "前"
 end
 
--- ignoreShow = true 时连勾选隐藏的条目一起返回（/lpext cd 列表用）
+-- ignoreShow = true 时连取消勾选的条目一起返回（列表、/lpext cd 用）；
+-- 默认只返回勾选了提醒的条目（弹窗、聊天用）
 local function BuildRows(now, ignoreShow)
     now = now or Now()
     local rows = {}
@@ -726,7 +770,7 @@ end
 -- 配置页
 ------------------------------------------------------------------------------
 local ROW_HEIGHT = 34
-local LIST_WIDTH = 495
+local LIST_WIDTH = 236
 local panelFrame
 
 local function CreateRow(parent)
@@ -775,27 +819,96 @@ local function UpdateRow(row, data)
     end)
 end
 
+-- 页面顶部的三个提醒开关（都默认开启）
+local REMINDER_OPTIONS = {
+    {
+        key = "profCooldownsAlertWindow",
+        label = "就绪时弹出提醒窗口",
+        tip = "有冷却完成时弹出汇总窗口，登录时也会整理出已经完成的项。"
+            .. "\n\n关掉后只在聊天框提醒。",
+    },
+    {
+        key = "profCooldownsChatAlert",
+        label = "同时在聊天框提醒",
+        tip = "冷却完成时和登录时在聊天框发一条消息。"
+            .. "\n\n可以和弹窗同时开启，也可以只开其中一个。",
+    },
+    {
+        key = "profCooldownsAskReason",
+        label = "关闭时选择处理方式",
+        tip = "点提醒窗口右上角的 × 时，每条冷却下方会出现处理方式；"
+            .. "选中后窗口立即关闭。"
+            .. "\n\n关掉后点 × 直接关闭。",
+    },
+}
+
+-- 和官方 MakeCB 一样：不要改复选框本身的宽高，否则模板贴图会被拉伸、
+-- 和旁边的文字糊在一起。宽度只用点击区域（SetHitRectInsets）扩展。
+local CHECK_ROW_STEP = 26
+
+local function MakeCheckbox(parent, text, tooltip, tooltipRef)
+    local checkbox = CreateFrame("CheckButton", nil, parent, "ChatConfigCheckButtonTemplate")
+    local label = checkbox:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    label:SetPoint("LEFT", 20, 0)
+    label:SetJustifyH("LEFT")
+    label:SetWordWrap(false)
+    label:SetText(text)
+    checkbox.f = label
+
+    -- 这里只决定点击范围；刚创建时中文可能量出 0，给个兜底值
+    local width = label:GetStringWidth()
+    if not width or width <= 0 then width = 120 end
+    checkbox:SetHitRectInsets(0, -width + 4, 0, 0)
+
+    Utils.AssignTooltip(checkbox, tooltip, tooltipRef)
+    return checkbox
+end
+
 local function BuildPanel(parent, configPanel)
     Data()
     panelFrame = configPanel
 
-    MakeHeading(parent, "监控项", 0, 0)
+    -- 左列：提醒开关 + 监控项（固定坐标，不按文字宽度排版）
+    local left = CreateFrame("Frame", nil, parent)
+    left:SetPoint("TOPLEFT", 0, 0)
+    left:SetSize(250, 200)
+
+    -- 右列：全部角色列表
+    local right = CreateFrame("Frame", nil, parent)
+    right:SetPoint("TOPLEFT", 260, 0)
+    right:SetPoint("BOTTOMRIGHT", 0, 0)
+
+    MakeHeading(left, "提醒", 0, 0)
+
+    local settingsBoxes = {}
+    local y = -18
+    for _, option in ipairs(REMINDER_OPTIONS) do
+        local box = MakeCheckbox(left, option.label, option.tip, configPanel)
+        box:SetPoint("TOPLEFT", 0, y)
+        box.optionKey = option.key
+        box:SetChecked(DB[option.key] ~= false)
+        box:SetScript("OnClick", function(self)
+            DB[self.optionKey] = self:GetChecked() and true or false
+        end)
+        settingsBoxes[option.key] = box
+        y = y - CHECK_ROW_STEP
+    end
+
+    MakeHeading(left, "监控项", 0, -102)
+
+    -- 五个监控项排两列，坐标固定：左列三项，右列两项
+    local columns = { 0, 120 }
+    local rowOf = { 1, 1, 2, 2, 3 }   -- 每个条目在第几行
+    local colOf = { 1, 2, 1, 2, 1 }   -- 每个条目在第几列
+    local monitorY = -124
 
     local checkboxes = {}
-    local x = 0
-    for _, slot in ipairs(SLOTS) do
-        local checkbox = CreateFrame("CheckButton", nil, parent, "ChatConfigCheckButtonTemplate")
-        checkbox:SetPoint("TOPLEFT", x, -20)
-        local label = checkbox:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-        label:SetPoint("LEFT", 20, 0)
-        label:SetJustifyH("LEFT")
-        label:SetText(slot.name)
-        checkbox.f = label
-        local width = label:GetStringWidth() + 26
-        checkbox:SetWidth(width)
-        checkbox:SetHitRectInsets(0, -label:GetStringWidth() + 4, 0, 0)
-        Utils.AssignTooltip(checkbox,
-            "取消勾选后，这一项不会显示在列表和提醒里；后台仍然照常记录。", parent)
+    for index, slot in ipairs(SLOTS) do
+        local checkbox = MakeCheckbox(left, slot.name,
+            "取消勾选后，这一项不再弹窗或在聊天框提醒；"
+            .. "列表里仍会显示，冷却照常记录。", configPanel)
+        checkbox:SetPoint("TOPLEFT", columns[colOf[index]] or 0,
+            monitorY - ((rowOf[index] or 1) - 1) * CHECK_ROW_STEP)
         checkbox.slot = slot
         checkbox:SetChecked(SlotShown(slot))
         checkbox:SetScript("OnClick", function(self)
@@ -803,15 +916,15 @@ local function BuildPanel(parent, configPanel)
             if panelRefresh then panelRefresh() end
         end)
         checkboxes[slot.key] = checkbox
-        x = x + width + 12
     end
 
-    MakeHeading(parent, "全部角色", 0, -48)
-    local hint = parent:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    hint:SetPoint("TOPRIGHT", 0, -50)
-    hint:SetText("点击角色名可删除该角色的记录")
+    MakeHeading(right, "全部角色", 0, 0)
+    local hint = right:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    hint:SetPoint("TOPRIGHT", 0, -2)
+    hint:SetJustifyH("RIGHT")
+    hint:SetText("点击角色名可删除记录")
 
-    local _, scroll = Utils.CreateScrollArea(parent, 0, -68, 0, 0)
+    local _, scroll = Utils.CreateScrollArea(right, 0, -22, 0, 0)
     local child = CreateFrame("Frame", nil, scroll)
     child:SetSize(LIST_WIDTH, 1)
     scroll:SetScrollChild(child)
@@ -820,12 +933,13 @@ local function BuildPanel(parent, configPanel)
     empty:SetPoint("TOPLEFT", 4, -4)
     empty:SetWidth(LIST_WIDTH - 16)
     empty:SetJustifyH("LEFT")
-    empty:SetText("还没有记录。\n在专业窗口里浏览一次，或者使用一次冷却技能后，这里会自动记录。")
+    empty:SetText("还没有记录。\n打开专业窗口浏览一次，或使用一次冷却技能，这里就会自动记录。")
 
     local rows = {}
 
     panelRefresh = function()
-        local list = BuildRows()
+        -- 列表始终显示全部五项，勾选只影响提醒
+        local list = BuildRows(nil, true)
         for index, data in ipairs(list) do
             local row = rows[index]
             if not row then
@@ -844,10 +958,355 @@ local function BuildPanel(parent, configPanel)
         empty:SetShown(#list == 0)
         for _, checkbox in pairs(checkboxes) do
             checkbox:SetChecked(SlotShown(checkbox.slot))
+            -- 显示名可能在登录后才从客户端解析出来
+            if checkbox.f then checkbox.f:SetText(checkbox.slot.name) end
+        end
+        for key, box in pairs(settingsBoxes) do
+            box:SetChecked(DB[key] ~= false)
         end
     end
 
     panelRefresh()
+end
+
+------------------------------------------------------------------------------
+-- 提醒窗口
+------------------------------------------------------------------------------
+local ALERT_FRAME_NAME = "LeatrixPlusExtProfCooldownsAlert"
+local ALERT_ROW_HEIGHT = 24
+local ALERT_ROW_HEIGHT_REASON = 50
+local ALERT_MAX_HEIGHT = 460
+local ALERT_SCROLL_WIDTH = 372
+
+-- 关闭提醒时的处理方式；选中后窗口直接关闭
+local REASONS = {
+    {
+        key = "used",
+        label = "已经用了",
+        tip = "已经用了：按这个配方的标准冷却时间重新计时。"
+            .. "当前角色会先读取实际剩余时间，读不到才使用标准时长。",
+    },
+    {
+        key = "later",
+        label = "稍后再提醒",
+        tip = "稍后再提醒：本次登录不再提醒这一项，冷却记录保持不变。",
+    },
+    {
+        key = "never",
+        label = "不再提醒",
+        tip = "不再提醒：以后不再提醒这一项，所有角色都生效；列表里仍会显示。",
+    },
+}
+
+local alertFrame, alertTitle, alertScroll, alertChild, alertHint
+local alertRows = {}
+local inReasonMode = false
+
+local ApplyAlertChoices, LayoutAlertWindow, EnterReasonMode
+
+-- 冷却项的图标：物品优先取物品图标，法术取法术图标；取不到就只显示文字
+local function SlotIcon(slot)
+    if slot.item then
+        if C_Item and C_Item.GetItemIconByID then
+            local icon = Try(C_Item.GetItemIconByID, slot.item)
+            if icon then return icon end
+        end
+        if GetItemIcon then return Try(GetItemIcon, slot.item) end
+        return nil
+    end
+    local spellID = slot.spells and slot.spells[1]
+    if not spellID then return nil end
+    if C_Spell and C_Spell.GetSpellTexture then
+        local icon = Try(C_Spell.GetSpellTexture, spellID)
+        if icon then return icon end
+    end
+    if GetSpellTexture then return Try(GetSpellTexture, spellID) end
+end
+
+local function EnsureAlertFrame()
+    if alertFrame then return alertFrame end
+
+    local f = CreateFrame("Frame", ALERT_FRAME_NAME, UIParent, "BackdropTemplate")
+    f:SetSize(420, 200)
+    f:SetFrameStrata("DIALOG")
+    f:SetClampedToScreen(true)
+    f:SetMovable(true)
+    f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        local x, y = self:GetCenter()
+        if not x or not y then return end
+        local parentX, parentY = UIParent:GetCenter()
+        if not parentX or not parentY then return end
+        PCD.windowPoint = { x = x - parentX, y = y - parentY }
+    end)
+    f:SetBackdrop({
+        bgFile = "Interface\\Buttons\\WHITE8X8",
+        edgeFile = "Interface\\Buttons\\WHITE8X8",
+        edgeSize = 1,
+    })
+    f:SetBackdropColor(0, 0, 0, 0.96)
+    f:SetBackdropBorderColor(0.4, 0.8, 1, 0.9)
+
+    local title = f:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    title:SetPoint("TOPLEFT", 12, -9)
+    title:SetText("专业冷却提醒")
+
+    local close = CreateFrame("Button", nil, f)
+    close:SetSize(24, 24)
+    close:SetPoint("TOPRIGHT", -4, -4)
+    close:SetNormalTexture("Interface\\Buttons\\UI-Panel-MinimizeButton-Up")
+    close:SetHighlightTexture("Interface\\Buttons\\UI-Panel-MinimizeButton-Highlight")
+    close:SetPushedTexture("Interface\\Buttons\\UI-Panel-MinimizeButton-Down")
+    Utils.AssignTooltip(close,
+        "关闭提醒窗口。开启「关闭时选择处理方式」时，会先显示处理方式。", f)
+    close:SetScript("OnClick", function()
+        if AskReasonOn() and not inReasonMode then
+            EnterReasonMode()
+        else
+            f:Hide()
+        end
+    end)
+
+    local ok, scroll = pcall(CreateFrame, "ScrollFrame", ALERT_FRAME_NAME .. "Scroll", f,
+        "UIPanelScrollFrameTemplate")
+    if not ok or not scroll then
+        scroll = CreateFrame("ScrollFrame", ALERT_FRAME_NAME .. "Scroll", f)
+    end
+    scroll:SetPoint("TOPLEFT", 12, -30)
+    scroll:SetPoint("BOTTOMRIGHT", -30, -42)
+    local child = CreateFrame("Frame", nil, scroll)
+    child:SetSize(ALERT_SCROLL_WIDTH, 1)
+    scroll:SetScrollChild(child)
+
+    local hint = f:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    hint:SetPoint("BOTTOMLEFT", 12, 14)
+    hint:SetJustifyH("LEFT")
+    hint:SetText("点右上角 × 选择处理方式；再点一次直接关闭")
+
+    -- 所有关闭路径（× / 选中处理方式）都会走这里，每条记录只结算一次
+    f:SetScript("OnHide", function()
+        if ApplyAlertChoices then ApplyAlertChoices() end
+    end)
+
+    -- 不注册 UISpecialFrames：提醒窗口不会被 ESC 误关，避免漏掉处理
+    alertFrame, alertTitle, alertScroll, alertChild = f, title, scroll, child
+    alertHint = hint
+
+    local point = PCD and PCD.windowPoint
+    if type(point) == "table" and type(point.x) == "number" and type(point.y) == "number" then
+        f:SetPoint("CENTER", UIParent, "CENTER", point.x, point.y)
+    else
+        f:SetPoint("CENTER", UIParent, "CENTER", 0, 80)
+    end
+    return f
+end
+
+local function BuildAlertRow(item, offset, rowHeight)
+    local row = CreateFrame("Frame", nil, alertChild)
+    row:SetHeight(rowHeight)
+    row:SetPoint("TOPLEFT", 0, -offset)
+    row:SetPoint("RIGHT", 0, 0)
+    item.row = row
+
+    -- 文字都从行顶部排，展开处理方式按钮时不会被挤到按钮上
+    local icon = row:CreateTexture(nil, "ARTWORK")
+    icon:SetSize(16, 16)
+    icon:SetPoint("TOPLEFT", 0, -4)
+    local texture = SlotIcon(item.slot)
+    if texture and not IsSecret(texture) then
+        icon:SetTexture(texture)
+    else
+        texture = nil
+        icon:Hide()
+    end
+
+    local name = row:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    name:SetPoint("TOPLEFT", texture and 22 or 2, -4)
+    name:SetJustifyH("LEFT")
+    name:SetText(item.slot.name)
+
+    local status = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    status:SetPoint("TOPRIGHT", 0, -6)
+    status:SetJustifyH("RIGHT")
+    status:SetText("|cff33ff99已就绪|r")
+
+    local who = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    who:SetPoint("TOPRIGHT", -54, -6)
+    who:SetJustifyH("RIGHT")
+    who:SetText(CharLabel(item.c, false))
+
+    if inReasonMode then
+        local x = 0
+        for _, reason in ipairs(REASONS) do
+            local button = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+            button:SetSize(86, 18)
+            button:SetPoint("TOPLEFT", x, -26)
+            button:SetText(reason.label)
+            Utils.AssignTooltip(button, reason.tip, alertFrame)
+            button:SetScript("OnClick", function()
+                item.choice = reason.key
+                -- 选中即结算并关闭；OnHide 会统一应用所有行的选择
+                alertFrame:Hide()
+            end)
+            x = x + 92
+        end
+    end
+end
+
+LayoutAlertWindow = function()
+    if not alertFrame then return end
+
+    -- 每次重排都重建行（行数很少），旧行隐藏后挂到 UIParent 外，
+    -- 避免 SetParent(nil) 在不同客户端上的差异
+    local children = { alertChild:GetChildren() }
+    for _, child in ipairs(children) do
+        child:Hide()
+        child:ClearAllPoints()
+        child:SetParent(UIParent)
+    end
+
+    local rowHeight = inReasonMode and ALERT_ROW_HEIGHT_REASON or ALERT_ROW_HEIGHT
+    local offset = 0
+    for _, item in ipairs(alertRows) do
+        BuildAlertRow(item, offset, rowHeight)
+        offset = offset + rowHeight
+    end
+
+    local contentHeight = math.max(1, offset)
+    alertChild:SetSize(ALERT_SCROLL_WIDTH, contentHeight)
+
+    -- 高度跟内容走，太高时用滚动条
+    alertFrame:SetHeight(math.min(ALERT_MAX_HEIGHT,
+        math.max(120, 30 + contentHeight + 42)))
+
+    alertTitle:SetText("专业冷却提醒（" .. #alertRows .. "）")
+    alertHint:SetText(inReasonMode
+        and "选择一项后窗口自动关闭；再点 × 可跳过选择"
+        or "点右上角 × 选择处理方式；再点一次直接关闭")
+    if alertScroll then alertScroll:SetVerticalScroll(0) end
+end
+
+EnterReasonMode = function()
+    if not alertFrame or inReasonMode then return end
+    inReasonMode = true
+    LayoutAlertWindow()
+end
+
+-- 「已经用了」的结算：当前角色重扫，读不到按标准时长；其他角色直接按标准时长
+local function ApplyUsed(item)
+    local slot = item.slot
+    if item.charKey == meKey and me then
+        if slot.item then
+            pcall(ScanItemSlot, slot)
+        else
+            pcall(ScanSpellSlot, slot)
+        end
+        local e = me.cds and me.cds[slot.key]
+        if not (type(e) == "table" and type(e.expires) == "number" and e.expires > Now()) then
+            Store(slot, slot.dur, "est", true)
+        end
+    else
+        local c = PCD.chars[item.charKey]
+        if type(c) == "table" then
+            if type(c.cds) ~= "table" then c.cds = {} end
+            local e = c.cds[slot.key]
+            if type(e) ~= "table" then
+                e = {}
+                c.cds[slot.key] = e
+            end
+            e.known = true
+            e.expires = Now() + slot.dur
+            e.est = true
+        end
+    end
+    MarkDirty()
+end
+
+ApplyAlertChoices = function()
+    local rows = alertRows
+    alertRows = {}
+    inReasonMode = false
+    if #rows == 0 then return end
+
+    local showChanged = false
+    for _, item in ipairs(rows) do
+        local choice = item.choice
+        if choice == "used" then
+            ApplyUsed(item)
+        elseif choice == "later" then
+            -- 本次登录不再提醒这一条
+            muted[item.charKey .. "|" .. item.slot.key] = true
+        elseif choice == "never" then
+            -- 全局不再提醒这一项（列表里仍然显示）
+            PCD.show[item.slot.key] = false
+            showChanged = true
+        end
+    end
+
+    MarkDirty()
+    if showChanged and panelRefresh then pcall(panelRefresh) end
+    Flush()
+end
+
+-- 把就绪的条目并进窗口；窗口已经开着就直接追加
+local function ShowAlerts(rows)
+    if not AlertWindowOn() or not PCD then return end
+    if type(rows) ~= "table" or #rows == 0 then return end
+    local frame = EnsureAlertFrame()
+
+    local existing = {}
+    for _, item in ipairs(alertRows) do
+        existing[item.charKey .. "|" .. item.slot.key] = true
+    end
+
+    local added = false
+    for _, row in ipairs(rows) do
+        local key = row.charKey .. "|" .. row.slot.key
+        if not existing[key] and not muted[key] then
+            existing[key] = true
+            alertRows[#alertRows + 1] = {
+                charKey = row.charKey,
+                c = row.c,
+                slot = row.slot,
+                e = row.e,
+                exp = row.exp,
+            }
+            added = true
+        end
+    end
+
+    if added then
+        -- 不分组：先按冷却项（奥金 → 元素 → 月布 → 筛盐器 → 钻研），再按角色名
+        table.sort(alertRows, function(a, b)
+            local ao = a.slot.order or 0
+            local bo = b.slot.order or 0
+            if ao ~= bo then return ao < bo end
+            local an = (a.c and a.c.name) or a.charKey
+            local bn = (b.c and b.c.name) or b.charKey
+            return an < bn
+        end)
+    end
+
+    if not added and frame:IsShown() then return end
+    if #alertRows == 0 then return end
+
+    LayoutAlertWindow()
+    frame:Show()
+    frame:Raise()
+end
+
+-- 登录后把已经就绪的条目汇总弹一次
+local function ShowLoginAlerts()
+    if not AlertWindowOn() or not PCD then return end
+    local now = Now()
+    local ready = {}
+    for _, row in ipairs(BuildRows(now)) do
+        if row.rem <= 0 then ready[#ready + 1] = row end
+    end
+    if #ready > 0 then ShowAlerts(ready) end
 end
 
 ------------------------------------------------------------------------------
@@ -856,9 +1315,10 @@ end
 -- 登录汇总：一行
 local function ReportLogin()
     if not Enabled() or not PCD then return end
+    if not ChatAlertOn() then return end
     local rows = BuildRows()
     if #rows == 0 then
-        Print("专业冷却：还没有记录。打开专业窗口、或者使用一次冷却技能后会自动记录。")
+        Print("专业冷却：还没有记录。打开专业窗口浏览一次，或使用一次冷却技能，就会自动记录。")
         return
     end
 
@@ -887,24 +1347,33 @@ local function ReportLogin()
     Print("专业冷却：" .. table.concat(parts, "；") .. "。")
 end
 
--- 本次登录后到点的冷却，每一条只提醒一次
+-- 本次登录后到点的冷却，每一条只提醒一次（弹窗和聊天各自受开关控制）
 local function CheckReady()
     if not Enabled() or not PCD or not sessionStart then return end
     local now = Now()
     local hits = {}
     for _, row in ipairs(BuildRows(now)) do
         local exp = row.exp
-        if exp > sessionStart and exp <= now then
-            local id = row.charKey .. "|" .. row.slot.key .. "|" .. exp
+        local key = row.charKey .. "|" .. row.slot.key
+        if not muted[key] and exp > sessionStart and exp <= now then
+            local id = key .. "|" .. exp
             if not alerted[id] then
                 alerted[id] = true
-                hits[#hits + 1] = row.slot.name
-                    .. "（" .. tostring(row.c.name or row.charKey) .. "）"
+                hits[#hits + 1] = row
             end
         end
     end
-    if #hits > 0 then
-        Print("|cff33ff99冷却就绪：|r" .. table.concat(hits, "，"))
+    if #hits == 0 then return end
+
+    pcall(ShowAlerts, hits)
+
+    if ChatAlertOn() then
+        local labels = {}
+        for _, row in ipairs(hits) do
+            labels[#labels + 1] = row.slot.name
+                .. "（" .. tostring(row.c.name or row.charKey) .. "）"
+        end
+        Print("|cff33ff99冷却就绪：|r" .. table.concat(labels, "，"))
     end
 end
 
@@ -945,6 +1414,7 @@ function events.PLAYER_ENTERING_WORLD()
         if not reportedLogin then
             reportedLogin = true
             ReportLogin()
+            ShowLoginAlerts()
         end
     end)
 end
@@ -1020,6 +1490,7 @@ Start = function()
     InitCharacter()
     sessionStart = sessionStart or Now()
     reportedLogin = false
+    muted = {}
     RegisterEvents()
 
     tickGeneration = tickGeneration + 1
@@ -1046,6 +1517,8 @@ Stop = function()
     driver:UnregisterAllEvents()
     sessionStart = nil
     alerted = {}
+    muted = {}
+    if alertFrame then alertFrame:Hide() end
 end
 
 ------------------------------------------------------------------------------
@@ -1059,7 +1532,7 @@ NS.ProfCooldownsCommand = function(argument)
     if command == "" or command == "list" then
         local rows = BuildRows(Now(), true)
         if #rows == 0 then
-            Print("还没有记录。打开专业窗口、或者使用一次冷却技能后会自动记录。")
+            Print("还没有记录。打开专业窗口浏览一次，或使用一次冷却技能，就会自动记录。")
             return
         end
         Print("专业冷却（所有角色，含未显示的项）：")
@@ -1096,19 +1569,30 @@ NS.RegisterModule({
     key = "profCooldowns",
     section = "专业",
     label = "专业冷却监控",
-    tip = "在配置页里汇总所有角色的五项专业冷却：奥金转化、元素转化、月布、盐罐和 Dedicated Study。"
-        .. "\n\n冷却从专业窗口、法术或物品冷却读取；读不到时按标准时长估算，时间前面带 ~。"
-        .. "时间按真实日期保存，角色离线后继续计时。"
-        .. "\n\n冷却就绪时会在聊天框提醒一次；登录时汇总一行。"
-        .. "\n点击列表里的角色名可以删除该角色的记录。",
+    tip = function()
+        local names = {}
+        for _, slot in ipairs(SLOTS) do names[#names + 1] = slot.name end
+        return "汇总所有角色的五项专业冷却：" .. table.concat(names, "、") .. "。"
+            .. "\n\n冷却时间会从专业窗口、法术或物品读取；暂时读不到时按标准时长估算，"
+            .. "并在时间前标一个 ~。记录按真实时间保存，角色离线后也会继续计时。"
+            .. "\n\n冷却完成时会弹出提醒窗口（可拖动），也可以在聊天框提醒。"
+            .. "点窗口右上角的 × 可以选择处理方式：已经用了、稍后再提醒、不再提醒这一项；"
+            .. "选中后窗口自动关闭。"
+            .. "\n\n监控项的勾选只决定是否提醒；列表始终显示五项。"
+            .. "点击列表里的角色名可以删除该角色的记录。"
+    end,
     default = true,
     page = "B",
     panelTitle = "专业冷却监控",
-    panelDesc = "这里汇总所有角色的专业冷却。勾选只决定列表和提醒里是否显示，采集始终进行。",
+    panelDesc = "左列设置提醒：勾选只决定是否提醒，列表始终显示全部五项，冷却照常记录。"
+        .. "右列汇总所有角色的冷却，点击角色名可以删除该角色的记录。",
     buildPanel = BuildPanel,
     reset = function()
         Data()
         PCD.show = {}
+        DB.profCooldownsAlertWindow = nil
+        DB.profCooldownsChatAlert = nil
+        DB.profCooldownsAskReason = nil
         if panelRefresh then panelRefresh() end
     end,
     onToggle = function(enabled)

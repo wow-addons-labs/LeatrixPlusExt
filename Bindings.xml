@@ -1,0 +1,6 @@
+<Bindings>
+    <Binding name="CLICK LeatrixPlusExtQuickMarkPingMouseover:LeftButton" header="LEATRIXPLUSEXTQUICKMARK" />
+    <Binding name="CLICK LeatrixPlusExtQuickMarkUnitToggle:LeftButton" />
+    <Binding name="CLICK LeatrixPlusExtQuickMarkMouseover:LeftButton" />
+    <Binding name="CLICK LeatrixPlusExtQuickMarkWorldToggle:LeftButton" />
+</Bindings>

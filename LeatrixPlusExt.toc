@@ -32,9 +32,11 @@ Modules\Environment\Data.lua
 Modules\Environment\Environment.lua
 Modules\QuestNameplate\QuestNameplate.lua
 Modules\NameplateRange\NameplateRange.lua
+Modules\NameplateQuestIcon\NameplateQuestIcon.lua
 Modules\QuestItemCleanup\QuestItemCleanup.lua
 Modules\AutoRankReplace\AutoRankReplace.lua
 Modules\ItemLevel\ItemLevel.lua
 Modules\GroupLootCounts\GroupLootCounts.lua
 Modules\BulkBuy\BulkBuy.lua
 Modules\ProfCooldowns\ProfCooldowns.lua
+Modules\ReputationWatcher\ReputationWatcher.lua

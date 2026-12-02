@@ -1910,7 +1910,8 @@ local function CreateMinimapButton()
     )
     button:SetSize(36, 36)
     button:SetFrameStrata("MEDIUM")
-    button:SetFrameLevel(Minimap:GetFrameLevel() + 2)
+    -- 高于 Leatrix Plus 方形小地图标题栏（frame level 8），避免按钮被标题栏遮住或挡住点击
+    button:SetFrameLevel(math.max(Minimap:GetFrameLevel() + 10, 10))
     button:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     button:RegisterForDrag("LeftButton")
 

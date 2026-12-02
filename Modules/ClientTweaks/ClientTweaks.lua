@@ -311,6 +311,19 @@ NS.RegisterModule({
 })
 
 -- ---------------------------------------------------------------------------
+-- 画面：经验条数字
+-- ---------------------------------------------------------------------------
+NS.RegisterModule({
+    key = "xpBarText",
+    section = "画面",
+    label = "经验条显示数字",
+    tip = "在经验条上持续显示经验数值，鼠标不悬停也能看到。"
+        .. "\n\n等同于 /run SetCVar(\"xpBarText\",1)。关闭后恢复游戏默认值。",
+    default = true,
+    onToggle = ToggleCVar("xpBarText", 1),
+})
+
+-- ---------------------------------------------------------------------------
 -- 画质预设会把 outlineModeShowLootEffectWhenDisabled 重置为 0；
 -- 功能开启期间在画质变化或该 CVar 被写成 0 后自动写回，避免悄悄失效
 -- ---------------------------------------------------------------------------
@@ -354,6 +367,10 @@ enterWorldFrame:SetScript("OnEvent", function()
         end
         if DB.worldTextScale == true then
             ApplyWorldTextScale()
+        end
+        -- 默认开启：存档里没有记录（nil）时也要写
+        if DB.xpBarText ~= false then
+            SetCVarWithBackup("xpBarText", 1)
         end
     end)
 end)

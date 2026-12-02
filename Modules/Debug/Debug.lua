@@ -173,6 +173,12 @@ local CONFIG_CVARS = {
         fallbackValue = 3,
         cvars = { "WorldTextScale", "WorldTextScale_v2" },
     },
+    {
+        label = "经验条显示数字",
+        switchKey = "xpBarText",
+        enabledValue = "1",
+        cvars = { "xpBarText" },
+    },
 }
 
 local function FormatSwitch(value)
@@ -361,6 +367,7 @@ local CVAR_PROBE_NAMES = {
     "nameplateMaxDistance",
     "WorldTextScale",
     "WorldTextScale_v2",
+    "xpBarText",
 }
 
 -- 外部参考资料：
