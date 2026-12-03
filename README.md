@@ -874,8 +874,11 @@ NS.RegisterModule({
 
 - `.github/workflows/release.yml`：监听标签推送，先按标签校验版本号并写入 `.toc` 的 `## Version:`，
   再构建、压缩、上传到同名 Release，最后把版本号提交回默认分支；
-- `.github/scripts/build-release.js`：只收集 `.toc` 和 `.lua` 文件，删除每个 Lua 文件里的注释
-  （字符串中的 `--`、长字符串内容保持不变），输出到 `dist/LeatrixPlusExt/`；
+- `.github/scripts/build-release.js`：收集 `.toc`、`.lua`、`.xml` 和 `Media/` 下的资源，
+  删除每个 Lua 文件里的注释（字符串中的 `--`、长字符串内容保持不变），输出到 `dist/LeatrixPlusExt/`；
+- `.github/scripts/feature-list.js`：从 `MODULE_GROUPS` 和各模块注册信息读取全部功能名称，
+  生成 1600×1600 的功能一览图（内容集中在中间的 16:9 区域）；工作流转成 PNG 后上传为 Release 附件，
+  并自动插入 Release 说明顶部；
 - Release 附件名为 `LeatrixPlusExt-<版本>.zip`（标签去掉开头的 `v`，例如 `v0.2.0` → `LeatrixPlusExt-0.2.0.zip`），
   解压后是 `LeatrixPlusExt/` 文件夹，可直接放进 `Interface/AddOns`；
 - 本地预览构建结果：`node .github/scripts/build-release.js`，输出在 `dist/`（已在 `.gitignore` 中忽略）。
