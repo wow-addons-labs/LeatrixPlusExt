@@ -33,6 +33,7 @@ LeatrixPlusExt/
   LeatrixPlusExt.toc
   Bindings.xml             按键绑定（由客户端自动加载，不写进 TOC）
   Core.lua                 核心：面板识别、导航、选项行、齿轮配置页、诊断
+  CoreUtils.lua            公共工具：机密值守卫、统一打印、选项子表、确认弹窗
   Media/
     LeatrixButton.blp      按钮贴图（复制自 Leatrix Plus 1.60.38，内置以避免 Leatrix 升级后按钮变样）
   Modules/
@@ -48,6 +49,9 @@ LeatrixPlusExt/
       QuestFocus.lua       自动设置任务焦点（击杀 / 选中任务怪触发，齿轮里选择）
     SpeedyAutoLoot/
       SpeedyAutoLoot.lua   增强自动拾取（移植自 SpeedyAutoLoot）
+    AutoOpen/
+      Data.lua             自动开箱：可自动打开的容器与默认忽略列表
+      AutoOpen.lua         自动打开背包里的容器和已解锁的锁箱
     AlreadyKnown/
       AlreadyKnown.lua     给商人/拍卖行/公会银行中已学会的物品染绿、暂时不能用的染黄、永久不能用的染红
     QuickMark/
@@ -66,6 +70,8 @@ LeatrixPlusExt/
       QuestNameplate.lua   在 Questie 姓名板任务图标后面显示目标进度
     NameplateRange/
       NameplateRange.lua   在可攻击单位的姓名板右上角显示距离
+    NameplateQuestIcon/
+      NameplateQuestIcon.lua 在任务单位姓名板上方显示放大的可接 / 可交 / 未完成图标
     QuestItemCleanup/
       QuestItemCleanup.lua 标记任务已交完、不再需要的背包任务物品
     AutoRankReplace/
@@ -80,6 +86,10 @@ LeatrixPlusExt/
       Locale.lua           任务 NPC 加入 RareScanner：提示文本
       Data.lua             QuestieDB 任务/NPC 数据解析
       Quest2RareScanner.lua 图标 hook、任务日志入口、RareScanner 导入与自动清理
+    ProfCooldowns/
+      ProfCooldowns.lua    账号级专业冷却监控与到点提醒
+    ReputationWatcher/
+      ReputationWatcher.lua 声望增加时自动切换顶部状态条的声望追踪
   README.md
 ```
 
@@ -756,6 +766,25 @@ TOC 对 Leatrix Plus 只声明 `OptionalDeps`（如果启用则先加载，方�
 
 ## 更新记录
 
+- **0.4.0**：新增自动开箱、姓名板任务图标、自动切换声望追踪、专业冷却监控和聊天框右键选中玩家，
+  并增强快速标记、组队与拾取显示。
+  - 「自动开箱」自动打开背包里的蚌壳、钱袋、箱子和已解锁的锁箱；战斗、施法、潜行、背包空位不足
+    或与商人 / 银行 / 邮箱 / 拍卖行交互时暂停，默认忽略列表里的容器不会自动打开；
+  - 「姓名板任务图标」在任务单位姓名板上方显示放大的图标：可接为金色「!」，可交为金色「?」，
+    已接未完成是灰色「?」；可接任务会校验等级、种族、职业和前置，接不了的任务视为不存在；
+  - 「自动切换声望追踪」在声望增加时把顶部状态条的追踪切到对应阵营，多个阵营同时增加时
+    优先保持当前追踪，否则切到涨幅最大的阵营；
+  - 「专业冷却监控」账号级汇总奥金转化、元素转化、月布、筛盐器、钻研五项冷却，按真实时间保存，
+    到点弹出可拖动的提醒窗口；
+  - 「聊天框右键选中玩家」在聊天框右键玩家名字时增加「选中该玩家」，随客户端语言切换，
+    共支持 11 种语言；
+  - 「快速标记/信号」新增四个按键绑定，标记环改为安全环，战斗中也能打开和点选；
+  - 「寻求组队显示玩家区域」增加发布者填写的队伍备注；「寻找组队筛选」的职业筛选支持
+    「排除 / 只看」两种模式；
+  - 「队伍拾取显示人数」悬停按钮可查看选择该项的玩家、职业颜色和 roll 点数，获胜者标绿；
+  - 「任务 NPC 追踪」新增 Wowhead 链接开关；
+  - 「客户端优化」新增「经验条显示数字」；
+  - 按钮贴图改为插件内置，修复按钮上出现金色半弧的问题。
 - **0.3.0**：设置页拆分为「扩展功能A」「扩展功能B」两个页签，新增批量购买、姓名板显示距离、
   队伍拾取显示人数，并重做快速标记/信号。
   - 设置页按类别分成两个页签：A 放任务、组队、拾取与物品，B 放战斗与画面、界面；
