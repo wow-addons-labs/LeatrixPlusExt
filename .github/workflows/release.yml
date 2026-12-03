@@ -42,6 +42,16 @@ jobs:
       - name: Build addon
         run: node .github/scripts/build-release.js
 
+      - name: Install image tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-noto-cjk librsvg2-bin
+
+      - name: Generate feature list image
+        run: |
+          node .github/scripts/feature-list.js
+          rsvg-convert -w 1600 -h 1600 -o feature-list.png feature-list.svg
+
       - name: Package
         run: |
           cd dist
@@ -54,11 +64,30 @@ jobs:
         run: |
           ASSET="LeatrixPlusExt-${VERSION}.zip"
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$ASSET" --clobber
+            gh release upload "$GITHUB_REF_NAME" "$ASSET" feature-list.png --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "$ASSET" \
+            gh release create "$GITHUB_REF_NAME" "$ASSET" feature-list.png \
               --title "$GITHUB_REF_NAME" --generate-notes
           fi
+
+      - name: Add feature list to release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          IMAGE_URL="https://github.com/${{ github.repository }}/releases/download/${GITHUB_REF_NAME}/feature-list.png"
+
+          gh release view "$GITHUB_REF_NAME" --json body -q .body > release-body.md
+          if grep -qF "$IMAGE_URL" release-body.md; then
+            echo "Release notes already contain the feature list image."
+            exit 0
+          fi
+
+          {
+            echo "![LeatrixPlusExt 功能一览]($IMAGE_URL)"
+            echo
+            cat release-body.md
+          } > release-body-with-image.md
+          gh release edit "$GITHUB_REF_NAME" --notes-file release-body-with-image.md
 
       - name: Commit version bump
         run: |
