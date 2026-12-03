@@ -153,49 +153,77 @@ function buildSvg(pages, labels) {
         .flat()
         .reduce((sum, group) => sum + group.keys.length, 0);
 
-    const margin = 80;
-    const gap = 40;
+    const margin = 56;
+    const gap = 28;
     const panelWidth = (WIDTH - margin * 2 - gap) / 2;
-    const panelTop = CONTENT_TOP + 176;
-    const panelHeight = CONTENT_BOTTOM - panelTop - 34;
+    const panelTop = CONTENT_TOP + 172;
+    const panelHeight = CONTENT_BOTTOM - panelTop - 28;
 
     const parts = [];
     const add = (text) => parts.push(text);
+    const fontFamily = 'Noto Sans CJK SC, Noto Sans SC, Microsoft YaHei, sans-serif';
 
     add(`<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${HEIGHT}" viewBox="0 0 ${WIDTH} ${HEIGHT}">`);
     add(`<rect width="${WIDTH}" height="${HEIGHT}" fill="${COLORS.background}"/>`);
 
     // 标题
-    add(`<rect x="${margin}" y="${CONTENT_TOP + 38}" width="8" height="58" rx="4" fill="${COLORS.accent}"/>`);
-    add(`<text x="${margin + 26}" y="${CONTENT_TOP + 88}" font-family="Noto Sans CJK SC, Noto Sans SC, Microsoft YaHei, sans-serif" font-size="60" font-weight="700" fill="${COLORS.title}">LeatrixPlusExt 功能一览</text>`);
-    add(`<text x="${margin + 28}" y="${CONTENT_TOP + 140}" font-family="Noto Sans CJK SC, Noto Sans SC, Microsoft YaHei, sans-serif" font-size="24" fill="${COLORS.subtitle}">v${escapeXml(version)} · ${total} 项功能 · World of Warcraft Forever 1.60.1</text>`);
+    add(`<rect x="${margin}" y="${CONTENT_TOP + 34}" width="9" height="62" rx="4" fill="${COLORS.accent}"/>`);
+    add(`<text x="${margin + 28}" y="${CONTENT_TOP + 88}" font-family="${fontFamily}" font-size="68" font-weight="700" fill="${COLORS.title}">LeatrixPlusExt 功能一览</text>`);
+    add(`<text x="${margin + 30}" y="${CONTENT_TOP + 145}" font-family="${fontFamily}" font-size="28" fill="${COLORS.subtitle}">v${escapeXml(version)} · ${total} 项功能 · World of Warcraft Forever 1.60.1</text>`);
 
-    // 两个页签
+    // 两个页签：每个页签内的功能排成两列，行距按可用高度撑满
     ['A', 'B'].forEach((pageKey, index) => {
         const x = margin + index * (panelWidth + gap);
         const groups = pages[pageKey];
         const count = groups.reduce((sum, group) => sum + group.keys.length, 0);
 
         add(`<rect x="${x}" y="${panelTop}" width="${panelWidth}" height="${panelHeight}" rx="18" fill="${COLORS.panel}" stroke="${COLORS.panelStroke}" stroke-width="2"/>`);
-        add(`<text x="${x + 40}" y="${panelTop + 62}" font-family="Noto Sans CJK SC, Noto Sans SC, Microsoft YaHei, sans-serif" font-size="30" font-weight="700" fill="${COLORS.pageTitle}">扩展功能${pageKey}*</text>`);
-        add(`<text x="${x + panelWidth - 40}" y="${panelTop + 60}" text-anchor="end" font-family="Noto Sans CJK SC, Noto Sans SC, Microsoft YaHei, sans-serif" font-size="20" fill="${COLORS.pageCount}">${count} 项</text>`);
-        add(`<line x1="${x + 40}" y1="${panelTop + 84}" x2="${x + panelWidth - 40}" y2="${panelTop + 84}" stroke="${COLORS.panelStroke}" stroke-width="1"/>`);
+        add(`<text x="${x + 36}" y="${panelTop + 64}" font-family="${fontFamily}" font-size="40" font-weight="700" fill="${COLORS.pageTitle}">扩展功能${pageKey}*</text>`);
+        add(`<text x="${x + panelWidth - 36}" y="${panelTop + 62}" text-anchor="end" font-family="${fontFamily}" font-size="23" fill="${COLORS.pageCount}">${count} 项</text>`);
+        add(`<line x1="${x + 36}" y1="${panelTop + 90}" x2="${x + panelWidth - 36}" y2="${panelTop + 90}" stroke="${COLORS.panelStroke}" stroke-width="1"/>`);
 
-        let y = panelTop + 112;
+        const padding = 30;
+        const colGap = 18;
+        // 左栏放宽短名称，右栏留给长名称，避免两栏文字挤在一起
+        const leftWidth = 292;
+        const rightX = padding + leftWidth + colGap;
+        const contentTop = panelTop + 108;
+        const contentBottom = panelTop + panelHeight - 24;
+        const categoryGap = 22;
+        const lineCount = groups.reduce(
+            (sum, group) => sum + 1 + Math.ceil(group.keys.length / 2),
+            0,
+        );
+        // 行距按可用高度计算，让两栏都撑满面板
+        const lineHeight = Math.min(
+            60,
+            (contentBottom - contentTop - categoryGap * (groups.length - 1)) / lineCount,
+        );
+        const blockHeight = lineCount * lineHeight + categoryGap * (groups.length - 1);
+        let slot = contentTop + Math.max(0, (contentBottom - contentTop - blockHeight) / 2);
+
         for (const group of groups) {
-            add(`<text x="${x + 40}" y="${y}" font-family="Noto Sans CJK SC, Noto Sans SC, Microsoft YaHei, sans-serif" font-size="21" font-weight="700" fill="${COLORS.category}">${escapeXml(group.title)}</text>`);
-            y += 32;
-            for (const key of group.keys) {
-                add(`<circle cx="${x + 46}" cy="${y - 8}" r="3.5" fill="${COLORS.dot}"/>`);
-                add(`<text x="${x + 62}" y="${y}" font-family="Noto Sans CJK SC, Noto Sans SC, Microsoft YaHei, sans-serif" font-size="24" fill="${COLORS.item}">${escapeXml(labels.get(key))}</text>`);
-                y += 28;
+            add(`<text x="${x + padding}" y="${slot + lineHeight * 0.72}" font-family="${fontFamily}" font-size="26" font-weight="700" fill="${COLORS.category}">${escapeXml(group.title)}</text>`);
+            slot += lineHeight;
+
+            for (let i = 0; i < group.keys.length; i += 2) {
+                const baseline = slot + lineHeight * 0.72;
+                const pair = group.keys.slice(i, i + 2);
+                // 短名称放左栏，长名称放右栏（右栏更宽）
+                pair.sort((a, b) => (labels.get(a) || '').length - (labels.get(b) || '').length);
+                pair.forEach((key, column) => {
+                    const colX = x + padding + (column === 0 ? 0 : rightX);
+                    add(`<circle cx="${colX + 8}" cy="${baseline - 10}" r="4" fill="${COLORS.dot}"/>`);
+                    add(`<text x="${colX + 20}" y="${baseline}" font-family="${fontFamily}" font-size="30" fill="${COLORS.item}">${escapeXml(labels.get(key))}</text>`);
+                });
+                slot += lineHeight;
             }
-            y += 14;
+            slot += categoryGap;
         }
     });
 
     // 页脚
-    add(`<text x="${WIDTH / 2}" y="${CONTENT_BOTTOM - 8}" text-anchor="middle" font-family="Noto Sans CJK SC, Noto Sans SC, Microsoft YaHei, sans-serif" font-size="18" fill="${COLORS.footer}">github.com/wow-addons-labs/LeatrixPlusExt</text>`);
+    add(`<text x="${WIDTH / 2}" y="${CONTENT_BOTTOM - 6}" text-anchor="middle" font-family="${fontFamily}" font-size="20" fill="${COLORS.footer}">github.com/wow-addons-labs/LeatrixPlusExt</text>`);
     add('</svg>');
 
     return parts.join('\n');
