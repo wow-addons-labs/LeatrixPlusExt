@@ -2,7 +2,9 @@
 'use strict';
 
 // 构建 Release 用的插件目录：
-//   - 只收集 .toc 和 .lua 文件，其余文件（README、docs 等）不进入构建产物；
+//   - 收集 .lua、.toc、.xml，以及 Media/ 下的贴图等资源；
+//     其余文件（README、docs 等）不进入构建产物；
+//   - .xml（例如根目录的 Bindings.xml）原样复制；
 //   - 每个 .lua 文件都会删除注释，字符串里的 -- 和长字符串内容保持原样；
 //   - 输出到 dist/<插件名>/，保持原来的相对路径，可直接压缩后放进 Interface/AddOns。
 //
@@ -15,6 +17,10 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const DIST = path.join(ROOT, 'dist');
 
 const SKIP_DIRS = new Set(['.git', 'dist', 'node_modules']);
+
+// 原样复制的文件类型；Media/ 目录下的所有文件也原样复制
+const COPY_EXTENSIONS = new Set(['.lua', '.toc', '.xml']);
+const COPY_DIRS = new Set(['media']);
 
 // ---------------------------------------------------------------------------
 // Lua 注释剥离
@@ -195,14 +201,17 @@ function main() {
 
     let luaCount = 0;
     let tocCount = 0;
+    let copiedCount = 0;
     let beforeBytes = 0;
     let afterBytes = 0;
 
     for (const file of walk(ROOT, [])) {
         const ext = path.extname(file).toLowerCase();
-        if (ext !== '.lua' && ext !== '.toc') continue;
-
         const rel = path.relative(ROOT, file);
+        // 文件在 Media/ 目录下（支持嵌套），或者扩展名在白名单里
+        const topDir = rel.split(path.sep)[0].toLowerCase();
+        if (!COPY_EXTENSIONS.has(ext) && !COPY_DIRS.has(topDir)) continue;
+
         const dest = path.join(outDir, rel);
         fs.mkdirSync(path.dirname(dest), { recursive: true });
 
@@ -215,7 +224,8 @@ function main() {
             luaCount += 1;
         } else {
             fs.copyFileSync(file, dest);
-            tocCount += 1;
+            if (ext === '.toc') tocCount += 1;
+            else copiedCount += 1;
         }
     }
 
@@ -229,7 +239,7 @@ function main() {
     const saved = beforeBytes - afterBytes;
     const percent = beforeBytes ? ((saved / beforeBytes) * 100).toFixed(1) : '0.0';
     console.log(`构建完成：${path.relative(ROOT, outDir)}`);
-    console.log(`  .lua ${luaCount} 个，.toc ${tocCount} 个`);
+    console.log(`  .lua ${luaCount} 个，.toc ${tocCount} 个，其他资源 ${copiedCount} 个`);
     console.log(`  注释与空白减少 ${saved} 字节（${percent}%），剩余 ${afterBytes} 字节`);
 }
 
