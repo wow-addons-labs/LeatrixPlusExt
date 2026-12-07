@@ -6,6 +6,7 @@
 //     其余文件（README、docs 等）不进入构建产物；
 //   - .xml（例如根目录的 Bindings.xml）原样复制；
 //   - 每个 .lua 文件都会删除注释，字符串里的 -- 和长字符串内容保持原样；
+//   - libs/ 下的第三方库原样复制，保留版权与许可声明；
 //   - 输出到 dist/<插件名>/，保持原来的相对路径，可直接压缩后放进 Interface/AddOns。
 //
 // 用法：node .github/scripts/build-release.js
@@ -20,7 +21,8 @@ const SKIP_DIRS = new Set(['.git', 'dist', 'node_modules']);
 
 // 原样复制的文件类型；Media/ 目录下的所有文件也原样复制
 const COPY_EXTENSIONS = new Set(['.lua', '.toc', '.xml']);
-const COPY_DIRS = new Set(['media']);
+const COPY_DIRS = new Set(['media', 'libs']);
+const VERBATIM_DIRS = new Set(['libs']);
 
 // ---------------------------------------------------------------------------
 // Lua 注释剥离
@@ -217,10 +219,16 @@ function main() {
 
         if (ext === '.lua') {
             const source = fs.readFileSync(file, 'utf8');
-            const stripped = stripLuaComments(source);
             beforeBytes += Buffer.byteLength(source, 'utf8');
-            afterBytes += Buffer.byteLength(stripped, 'utf8');
-            fs.writeFileSync(dest, stripped, 'utf8');
+            if (VERBATIM_DIRS.has(topDir)) {
+                // 第三方库不留改动，版权和许可声明随文件保留
+                fs.writeFileSync(dest, source, 'utf8');
+                afterBytes += Buffer.byteLength(source, 'utf8');
+            } else {
+                const stripped = stripLuaComments(source);
+                afterBytes += Buffer.byteLength(stripped, 'utf8');
+                fs.writeFileSync(dest, stripped, 'utf8');
+            }
             luaCount += 1;
         } else {
             fs.copyFileSync(file, dest);

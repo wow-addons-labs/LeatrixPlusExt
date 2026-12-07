@@ -9,6 +9,9 @@
 ## AllowLoadGameType: camelot
 ## X-Category: Utility
 
+libs\LibStub-1.0\LibStub.lua
+libs\CallbackHandler-1.0\CallbackHandler-1.0.lua
+libs\LibRangeCheck-3.0\LibRangeCheck-3.0.lua
 Core.lua
 CoreUtils.lua
 Modules\Debug\Debug.lua
@@ -19,7 +22,7 @@ Modules\QuestFocus\QuestFocus.lua
 Modules\SpeedyAutoLoot\SpeedyAutoLoot.lua
 Modules\AutoOpen\Data.lua
 Modules\AutoOpen\AutoOpen.lua
-Modules\AlreadyKnown\AlreadyKnown.lua
+Modules\ItemMarks\ItemMarks.lua
 Modules\QuickMark\QuickMark.lua
 Modules\ChatTarget\Locale.lua
 Modules\ChatTarget\ChatTarget.lua

@@ -1114,7 +1114,7 @@ local MODULE_GROUPS = {
         { "任务",       { "questFocusOnKill", "quest2RareScanner", "nameplateQuestProgress",
                           "questItemCleanup" } },
         { "组队",       { "lfgWhere", "lfgFilter" } },
-        { "拾取与物品", { "speedyAutoLoot", "autoOpen", "alreadyKnown", "showItemLevel",
+        { "拾取与物品", { "speedyAutoLoot", "autoOpen", "itemMarks", "showItemLevel",
                           "groupLootCounts", "bulkBuy" } },
     },
     B = {
@@ -2121,9 +2121,25 @@ SlashCmdList["LEATRIXPLUSEXT"] = function(message)
             else
                 ns.Print("姓名板任务图标模块还没有加载。")
             end
+        elseif module == "nprange" then
+            -- 姓名板距离：近战按钮、事件答案和当前目标区间
+            if type(ns.DiagnoseNameplateRange) == "function" then
+                local lines = ns.DiagnoseNameplateRange()
+                ShowDiagnosticWindow("LeatrixPlusExt 姓名板距离诊断", table.concat(lines or {}, "\n"))
+            else
+                ns.Print("姓名板距离模块还没有加载。")
+            end
+        elseif module == "itemmarks" then
+            -- 物品标记：职业基线、武器技能线、护甲熟练度 spell 的读取结果
+            if type(ns.DiagnoseItemMarks) == "function" then
+                local lines = ns.DiagnoseItemMarks()
+                ShowDiagnosticWindow("LeatrixPlusExt 物品标记诊断", table.concat(lines or {}, "\n"))
+            else
+                ns.Print("物品标记模块还没有加载。")
+            end
         else
             ns.Print("未知诊断模块：" .. tostring(module)
-                .. "（可用：layout / lfg / lfgfilter / lfgacts / questfocus / q2rs / questitemcleanup / minimap / npquest）")
+                .. "（可用：layout / lfg / lfgfilter / lfgacts / questfocus / q2rs / questitemcleanup / minimap / npquest / nprange / itemmarks）")
         end
         return
     end

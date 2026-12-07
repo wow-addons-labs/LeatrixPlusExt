@@ -18,6 +18,29 @@ end
 local Number = NS.Utils.PlainNumber
 local Text = NS.Utils.PlainString
 
+local DB = NS.DB
+
+-- 二级选项：分别控制背包、装备栏、银行是否显示（默认全开）
+local SHOW_BAGS_KEY = "itemLevelShowBags"
+local SHOW_EQUIPMENT_KEY = "itemLevelShowEquipment"
+local SHOW_BANK_KEY = "itemLevelShowBank"
+
+local function ShowOption(key)
+    return DB[key] ~= false
+end
+
+local function BagSlots()
+    return Number(rawget(_G, "NUM_BAG_SLOTS")) or 4
+end
+
+-- 负数是银行主格/银行页；超过背包格数的背包 ID 是银行包
+local function IsBankBagID(bag)
+    bag = Number(bag)
+    if not bag then return nil end
+    if bag < 0 then return true end
+    return bag > BagSlots()
+end
+
 -- ---------------------------------------------------------------------------
 -- 物品信息
 -- ---------------------------------------------------------------------------
@@ -283,12 +306,35 @@ local function EnumerateButtons(frame)
     return out
 end
 
+-- ContainerFrame1..NUM_BAG_SLOTS 是随身背包，之后是银行包
+local function IsBankContainerFrame(frame)
+    if type(frame) ~= "table" then return false end
+    local name = Text(Call(frame.GetName, frame))
+    local index = name and tonumber(string.match(name, "^ContainerFrame(%d+)$"))
+    return index ~= nil and index > BagSlots()
+end
+
+local function HideContainer(frame)
+    for _, button in ipairs(EnumerateButtons(frame)) do
+        HideLevel(button)
+    end
+end
+
 local function BagOf(button)
-    return Number(Call(button.GetBagID, button)) or Number(Call(button.GetBag, button))
+    return Number(Call(button.GetBagID, button))
+        or Number(Call(button.GetBag, button))
+        or Number(Call(function() return button.bagid end))
+        or Number(Call(function() return button.bagID end))
+        or Number(Call(function() return button.info and button.info.bagid end))
+        or Number(Call(function() return button.info and button.info.bagID end))
 end
 
 local function SlotOf(button)
     return Number(Call(button.GetID, button))
+        or Number(Call(function() return button.slotid end))
+        or Number(Call(function() return button.slotID end))
+        or Number(Call(function() return button.info and button.info.slotid end))
+        or Number(Call(function() return button.info and button.info.slotID end))
 end
 
 local function BankBagOf(button)
@@ -301,11 +347,24 @@ local function BankSlotOf(button)
     return Number(Call(button.GetContainerSlotID, button)) or Number(Call(button.GetID, button))
 end
 
-local function RefreshContainer(frame, bank)
+local function RefreshContainer(frame, bankAccessors, bankZone)
+    if type(frame) ~= "table" then return end
+
+    -- 关闭的界面也要清掉旧数字，避免重新打开时闪一下
+    local show
+    if bankZone then
+        show = ShowOption(SHOW_BANK_KEY)
+    else
+        show = ShowOption(SHOW_BAGS_KEY)
+    end
+    if not show then
+        HideContainer(frame)
+        return
+    end
     if not IsShownFrame(frame) then return end
 
-    local bagOf = bank and BankBagOf or BagOf
-    local slotOf = bank and BankSlotOf or SlotOf
+    local bagOf = bankAccessors and BankBagOf or BagOf
+    local slotOf = bankAccessors and BankSlotOf or SlotOf
 
     for _, button in ipairs(EnumerateButtons(frame)) do
         local bag, slot = bagOf(button), slotOf(button)
@@ -326,10 +385,11 @@ local BANK_PATHS = { "BankPanel", "BankFrame.BankPanel" }
 
 local function RefreshContainers()
     for _, name in ipairs(CONTAINER_NAMES) do
-        RefreshContainer(rawget(_G, name), false)
+        local frame = rawget(_G, name)
+        RefreshContainer(frame, false, IsBankContainerFrame(frame))
     end
     for _, path in ipairs(BANK_PATHS) do
-        RefreshContainer(FrameByPath(path), true)
+        RefreshContainer(FrameByPath(path), true, true)
     end
 end
 
@@ -359,12 +419,17 @@ local function ResolveSlots()
 end
 
 local function RefreshEquipment()
+    local show = ShowOption(SHOW_EQUIPMENT_KEY)
     for _, name in ipairs(SLOT_ORDER) do
         local button = rawget(_G, "Character" .. name)
         if type(button) == "table" then
-            local link = Text(Call(GetInventoryItemLink, "player", SLOT_IDS[name]))
-            if link then
-                ShowLevel(button, link)
+            if show then
+                local link = Text(Call(GetInventoryItemLink, "player", SLOT_IDS[name]))
+                if link then
+                    ShowLevel(button, link)
+                else
+                    HideLevel(button)
+                end
             else
                 HideLevel(button)
             end
@@ -390,11 +455,49 @@ local function BagButtonLink(button)
     return ContainerLink(BagOf(button), SlotOf(button))
 end
 
+-- 整合背包按钮属于背包还是银行：先看所属窗口（能区分公会银行），
+-- 再看背包 ID（银行主格为负数，银行包 ID 大于随身背包数）
+local function BagAddonZone(button)
+    local parent = Call(button.GetParent, button)
+    for _ = 1, 4 do
+        if type(parent) ~= "table" then break end
+        -- GetID 在没设置过时返回 0，这时再读 Bagnon 自己的 .id
+        local id = Text(Call(parent.GetID, parent))
+        if not id or id == "0" then
+            id = Text(rawget(parent, "id"))
+        end
+        if id == "bank" or id == "guild" then return "bank" end
+        if id == "inventory" then return "bag" end
+        parent = Call(parent.GetParent, parent)
+    end
+
+    local bank = IsBankBagID(BagOf(button))
+    if bank ~= nil then
+        return bank and "bank" or "bag"
+    end
+    return "bag"
+end
+
+local function ZoneVisible(zone)
+    if zone == "bank" then
+        return ShowOption(SHOW_BANK_KEY)
+    end
+    return ShowOption(SHOW_BAGS_KEY)
+end
+
+local function BothZonesVisible()
+    return ShowOption(SHOW_BAGS_KEY) and ShowOption(SHOW_BANK_KEY)
+end
+
 local function OnBagButtonUpdate(button)
     if type(button) ~= "table" then return end
     tracked[button] = true
     if not enabled then return end
     pcall(function()
+        if not BothZonesVisible() and not ZoneVisible(BagAddonZone(button)) then
+            HideLevel(button)
+            return
+        end
         ShowLevel(button, BagButtonLink(button))
     end)
 end
@@ -426,9 +529,15 @@ local function InstallBagAddonHooks()
 end
 
 local function RefreshBagAddonButtons()
+    local both = BothZonesVisible()
     for button in pairs(tracked) do
-        if IsShownFrame(button) then
-            ShowLevel(button, BagButtonLink(button))
+        if both or ZoneVisible(BagAddonZone(button)) then
+            if IsShownFrame(button) then
+                ShowLevel(button, BagButtonLink(button))
+            end
+        else
+            -- 关闭的区域即使窗口没开也清掉旧数字
+            HideLevel(button)
         end
     end
 end
@@ -554,12 +663,73 @@ end
 
 InstallBagAddonHooks()
 
+-- ---------------------------------------------------------------------------
+-- 二级设置页：显示位置
+-- ---------------------------------------------------------------------------
+local panelCheckboxes = {}
+
+local function UpdatePanelCheckboxes()
+    for key, checkbox in pairs(panelCheckboxes) do
+        checkbox:SetChecked(ShowOption(key))
+    end
+end
+
+local function BuildItemLevelPanel(parent, configPanel)
+    local AssignTooltip = NS.Utils.AssignTooltip
+
+    local function AddOption(key, y, labelText, tip)
+        local checkbox = CreateFrame("CheckButton", nil, parent, "ChatConfigCheckButtonTemplate")
+        checkbox:SetPoint("TOPLEFT", 0, y)
+
+        local label = checkbox:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+        label:SetPoint("LEFT", 20, 0)
+        label:SetJustifyH("LEFT")
+        label:SetWordWrap(false)
+        label:SetText(labelText)
+        checkbox.f = label
+
+        -- 和主面板一致：点文字也能切换
+        local width = label:GetStringWidth()
+        if not width or width <= 0 then width = 120 end
+        checkbox:SetHitRectInsets(0, -width + 4, 0, 0)
+
+        checkbox:SetChecked(ShowOption(key))
+        AssignTooltip(checkbox, tip, configPanel)
+        checkbox:SetScript("OnClick", function(self)
+            DB[key] = self:GetChecked() and true or false
+            RefreshAll()
+        end)
+
+        panelCheckboxes[key] = checkbox
+    end
+
+    AddOption(SHOW_BAGS_KEY, 0, "显示背包物品等级",
+        "在背包（含 Bagnon 等整合背包）的装备上显示物品等级。")
+    AddOption(SHOW_EQUIPMENT_KEY, -26, "显示装备栏物品等级",
+        "在角色装备栏的装备上显示物品等级。")
+    AddOption(SHOW_BANK_KEY, -52, "显示银行物品等级",
+        "在银行（含整合银行）的装备上显示物品等级。")
+end
+
+local function ResetOptions()
+    DB[SHOW_BAGS_KEY] = true
+    DB[SHOW_EQUIPMENT_KEY] = true
+    DB[SHOW_BANK_KEY] = true
+    UpdatePanelCheckboxes()
+    RefreshAll()
+end
+
 NS.RegisterModule({
     key = "showItemLevel",
     section = "拾取与物品",
     label = "显示物品等级",
-    tip = "在背包、银行和角色装备栏的装备左上角显示物品等级，数字颜色与物品品质一致。\n\n灰色物品和消耗品不显示。",
+    tip = "在背包、银行和角色装备栏的装备左上角显示物品等级，数字颜色与物品品质一致。\n\n灰色物品和消耗品不显示。\n\n点右侧齿轮可以分别关闭背包、装备栏或银行。",
     default = true,
+    panelTitle = "显示物品等级",
+    panelDesc = "分别选择需要显示物品等级的位置。",
+    buildPanel = BuildItemLevelPanel,
+    onShow = UpdatePanelCheckboxes,
+    reset = ResetOptions,
     onToggle = function(state)
         Apply(state)
     end,
