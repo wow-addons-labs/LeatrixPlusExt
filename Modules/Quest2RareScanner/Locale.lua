@@ -7,7 +7,7 @@ local addonName, NS = ...
 
 local L = {
     HELP_TITLE = "任务 NPC 加入 RareScanner",
-    HELP_MAP = "世界地图：Alt+左键点击 Questie 图标，把对应 NPC 加入 RareScanner。",
+    HELP_MAP = "世界地图：%s+左键点击 Questie 图标，把对应 NPC 加入 RareScanner。",
     HELP_GROUP = "加入的 NPC 会按任务分组，方便在 RareScanner 里管理。",
     HELP_CMD = "/lpext q2rs - 显示帮助和状态；/lpext q2rs delete - 删除所有已添加的 NPC",
     RECENTLY_SEEN_HINT = "提示：删除后图标可能还会短暂显示，等一会或 /reload 即可。",
@@ -17,7 +17,7 @@ local L = {
     STATUS = "Questie：%s | RareScanner：%s | 地图图标：%s | 坐标：%s",
     READY = "就绪",
     NOT_READY = "未就绪",
-    ALT_HINT = "Alt+左键：加入 RareScanner",
+    HINT = "%s+左键：加入 RareScanner",
     POS_PATROL = "巡逻 %d 条路径",
     POS_MULTI = "已知 %d 个刷新地点",
     POS_FIXED = "固定单点",

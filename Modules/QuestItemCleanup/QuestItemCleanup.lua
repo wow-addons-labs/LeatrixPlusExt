@@ -1101,6 +1101,10 @@ end
 -- 开关 / 事件
 -- ---------------------------------------------------------------------------
 local function IsEnabled()
+    -- 依赖插件缺失时即使保存的开关是开启，也按关闭处理
+    if type(NS.IsModuleActive) == "function" then
+        return NS.IsModuleActive("questItemCleanup")
+    end
     local value = DB.questItemCleanup
     if value == nil then return DEFAULT end
     return value == true
@@ -1478,13 +1482,14 @@ NS.RegisterModule({
     label = "标记多余的任务物品",
     tip = "在背包里把任务已经交完、不再需要的任务物品描红，并在角落显示 ×，方便出售或删除。"
         .. "\n\n只标记确定没用的物品；任务还没做完、还没接，或者无法确定的都不会标记。"
-        .. "\n\n需要安装 Questie。",
+        .. "\n\n需要安装 QuestieDB（安装 Questie 时会一并安装）。",
+    dependencies = { "QuestieDB" },
     default = DEFAULT,
     onToggle = function(value)
         Apply(value == true)
         if value and not GetDB() and not questieWarned then
             questieWarned = true
-            print("|cff66ccffLeatrixPlusExt|r 标记多余的任务物品需要安装 Questie。")
+            print("|cff66ccffLeatrixPlusExt|r 标记多余的任务物品需要安装 QuestieDB。")
         end
     end,
 })

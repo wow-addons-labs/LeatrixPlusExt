@@ -34,6 +34,10 @@ local state = {
 }
 
 local function IsEnabled()
+    -- 依赖插件缺失时即使保存的开关是开启，也按关闭处理
+    if type(NS.IsModuleActive) == "function" then
+        return NS.IsModuleActive("questFocusOnKill")
+    end
     local value = DB.questFocusOnKill
     if value == nil then return DEFAULT end
     return value and true or false
@@ -815,7 +819,7 @@ function NS.DiagnoseQuestFocus()
 
     local db = QuestDB()
     if not db then
-        add("提示：安装 Questie + QuestieDB 后才能把击杀怪对应到任务。")
+        add("提示：安装 QuestieDB 后才能把击杀怪对应到任务（安装 Questie 时还会同步它的焦点接口）。")
     elseif npcCount == 0 and questCount > 0 then
         add("提示：日志里的任务在 QuestieDB 中没有击杀/掉落目标（可能是对话、物品使用或采集任务）。")
     end
@@ -828,7 +832,9 @@ NS.RegisterModule({
     label = "自动设置任务焦点",
     tip = "把已接任务的焦点自动切到当前正在打的任务，效果同任务日志右键「设为焦点」；"
         .. "装了 Questie 时会同步它的追踪焦点。\n"
-        .. "点右侧齿轮选择触发方式（击杀/选中任务怪，可多选）；需要安装 Questie。",
+        .. "点右侧齿轮选择触发方式（击杀/选中任务怪，可多选）；"
+        .. "需要安装 QuestieDB（安装 Questie 时会一并安装）。",
+    dependencies = { "QuestieDB" },
     default = DEFAULT,
     panelTitle = "自动设置任务焦点",
     panelDesc = "",

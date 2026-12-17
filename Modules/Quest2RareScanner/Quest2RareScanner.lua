@@ -4,8 +4,9 @@
 -- 功能默认关闭，所有 hook / 事件 / 按钮都受模块开关控制；
 -- 设置存入 LeatrixPlusExtDB，不再使用独立的 Quest2RareScannerDB（仅做一次性迁移）。
 --
--- 功能：Alt+左键点击 Questie 世界地图图标，把任务 NPC 加入 RareScanner 的
--- 自定义 NPC 列表；任务日志详情里也有入口；任务状态变化后自动移除。
+-- 功能：修饰键（默认 Ctrl，可在齿轮里改为 Alt / Ctrl / Shift）+左键点击 Questie
+-- 世界地图图标，把任务 NPC 加入 RareScanner 的自定义 NPC 列表；任务日志详情里也有入口；
+-- 任务状态变化后自动移除。
 -----------------------------------------------------------------------
 
 local addonName, NS = ...
@@ -30,10 +31,22 @@ local GetQuestAddableNpcGroups = Data.GetQuestAddableNpcGroups
 local DEFAULT = true
 local DEFAULT_WOWHEAD = true
 local DEFAULT_MINIMAP_ANGLE = 225
+local DEFAULT_MODIFIER_KEY = "ctrl"
+
+local MODIFIER_OPTIONS = {
+    { key = "alt", label = "Alt" },
+    { key = "ctrl", label = "Ctrl" },
+    { key = "shift", label = "Shift" },
+}
+local MODIFIER_LABELS = { alt = "Alt", ctrl = "Ctrl", shift = "Shift" }
 
 local Print = NS.Print
 
 local function IsEnabled()
+    -- 依赖插件缺失时即使保存的开关是开启，也按关闭处理，不创建图标/事件逻辑
+    if type(NS.IsModuleActive) == "function" then
+        return NS.IsModuleActive("quest2RareScanner")
+    end
     local value = DB.quest2RareScanner
     if value == nil then
         return DEFAULT
@@ -57,6 +70,35 @@ local function GetStore()
         DB.quest2RareScannerData = store
     end
     return store
+end
+
+-- 地图图标点击修饰键：alt / ctrl / shift，默认 ctrl；无效或缺失时按默认处理
+local function GetModifierKey()
+    local key = GetStore().modifierKey
+    if type(key) == "string" and MODIFIER_LABELS[key] then
+        return key
+    end
+    return DEFAULT_MODIFIER_KEY
+end
+
+local function GetModifierLabel()
+    return MODIFIER_LABELS[GetModifierKey()]
+end
+
+local function SetModifierKey(key)
+    if type(key) == "string" and MODIFIER_LABELS[key] then
+        GetStore().modifierKey = key
+    end
+end
+
+local function IsModifierKeyDown()
+    local key = GetModifierKey()
+    if key == "alt" then
+        return type(IsAltKeyDown) == "function" and IsAltKeyDown() and true or false
+    elseif key == "shift" then
+        return type(IsShiftKeyDown) == "function" and IsShiftKeyDown() and true or false
+    end
+    return type(IsControlKeyDown) == "function" and IsControlKeyDown() and true or false
 end
 
 -- 独立版 Quest2RareScanner 的存档（Quest2RareScannerDB）只用于一次性迁移：
@@ -293,7 +335,7 @@ local function HookFrame(frame)
         if not IsEnabled() then
             return
         end
-        if button == "LeftButton" and IsAltKeyDown() and not self.miniMapIcon then
+        if button == "LeftButton" and IsModifierKeyDown() and not self.miniMapIcon then
             HandleIcon(self)
         end
     end)
@@ -357,7 +399,7 @@ local function WrapTooltip()
         if IsEnabled() and owner and not owner.miniMapIcon and owner.data
             and rows and rows.AddLine then
             if ResolveNpcIDs(owner.data) then
-                rows:AddLine(L.ALT_HINT, 0.2, 1, 0.2)
+                rows:AddLine(L.HINT:format(GetModifierLabel()), 0.2, 1, 0.2)
             end
         end
         return original(self, tooltip, rows)
@@ -2009,7 +2051,7 @@ end
 PrintHelp = function()
     local rareReady = GetRareScannerHandler() and true or false
     Print(L.HELP_TITLE)
-    Print(L.HELP_MAP)
+    Print(L.HELP_MAP:format(GetModifierLabel()))
     Print(L.HELP_GROUP)
     Print(L.HELP_CMD)
     Print(L.STATUS:format(
@@ -2121,6 +2163,7 @@ NS.DiagnoseQuest2RareScanner = function()
     lines[#lines + 1] = "Questie 图标 hook：" .. (frameHookReady and "已安装" or "未安装")
         .. " | 坐标（ZoneDB）：" .. (NS.Q2RSZoneDB and "可用" or "不可用")
     lines[#lines + 1] = ("Q2RS 组：%d 个 | NPC：%d 个"):format(groupCount, npcCount)
+    lines[#lines + 1] = "地图图标点击：" .. GetModifierLabel() .. "+左键"
     lines[#lines + 1] = ("小地图角度：%s | 自动过滤记录：%d 个"):format(
         tostring(store.minimapAngle or DEFAULT_MINIMAP_ANGLE),
         CountTable(store.autoFiltered)
@@ -2314,18 +2357,63 @@ local function SetModuleEnabled(enabled)
     end
 end
 
+local modifierDropdown
+local modifierHint
+
+local function RefreshModifierPanel()
+    if modifierDropdown and modifierDropdown.refresh then
+        modifierDropdown.refresh()
+    end
+    if modifierHint then
+        modifierHint:SetText("当前：" .. GetModifierLabel() .. "+左键加入 RareScanner。")
+    end
+end
+
+local function BuildQuest2RareScannerPanel(parent)
+    local MakeLabel = NS.Utils.MakeLabel
+    local CreateDropdown = NS.Utils.CreateDropdown
+
+    MakeLabel(parent, "地图图标修饰键", 0, -7)
+    modifierDropdown = CreateDropdown(parent, 130, 0, 160,
+        "按住这个修饰键并左键点击 Questie 世界地图图标时，把任务 NPC 加入 RareScanner。",
+        MODIFIER_OPTIONS,
+        GetModifierKey,
+        function(key)
+            SetModifierKey(key)
+            RefreshModifierPanel()
+        end)
+
+    modifierHint = parent:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    modifierHint:SetPoint("TOPLEFT", 0, -34)
+    modifierHint:SetWidth(500)
+    modifierHint:SetJustifyH("LEFT")
+    modifierHint:SetJustifyV("TOP")
+    RefreshModifierPanel()
+end
+
 NS.RegisterModule({
     key = "quest2RareScanner",
     section = "任务",
     label = "任务 NPC 追踪",
-    tip = "Alt+左键点击 Questie 世界地图图标，或在任务日志详情里点骷髅按钮，"
-        .. "把任务 NPC 加入 RareScanner 追踪；任务状态变化后自动移除。"
-        .. "\n\n需要安装 Questie 和 RareScanner。如果同时装了单独的 Quest2RareScanner 插件，"
-        .. "请先停用，避免重复添加。",
+    tip = function()
+        return GetModifierLabel() .. "+左键点击 Questie 世界地图图标，或在任务日志详情里点骷髅按钮，"
+            .. "把任务 NPC 加入 RareScanner 追踪；任务状态变化后自动移除。"
+            .. "\n\n需要安装 Questie、QuestieDB 和 RareScanner。如果同时装了单独的 Quest2RareScanner 插件，"
+            .. "请先停用，避免重复添加。"
+            .. "\n\n右侧齿轮可设置地图图标的修饰键（Alt / Ctrl / Shift，默认 Ctrl）。"
+    end,
+    dependencies = { "Questie", "QuestieDB", "RareScanner" },
     default = DEFAULT,
+    panelTitle = "任务 NPC 追踪",
+    panelDesc = "设置点击 Questie 世界地图图标加入 RareScanner 时需要按住的修饰键。"
+        .. "该设置只影响地图图标点击，任务日志详情里的骷髅按钮不受影响。",
+    buildPanel = BuildQuest2RareScannerPanel,
+    onShow = RefreshModifierPanel,
     onToggle = SetModuleEnabled,
     reset = function()
         GetStore().minimapAngle = DEFAULT_MINIMAP_ANGLE
+        SetModifierKey(DEFAULT_MODIFIER_KEY)
+        RefreshModifierPanel()
         if minimapButton then
             UpdateMinimapButtonPosition()
         end

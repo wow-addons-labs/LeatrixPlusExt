@@ -877,6 +877,9 @@ local function GetItemMark(itemLink, merchantIndex)
     return GetUnusableKind(itemLink)
 end
 
+-- 供自动出售模块复用：装备是否本职业以后也用不了（permanent）
+NS.ItemMarksUnusableKind = GetUnusableKind
+
 -- 角标和文字前缀用同一套颜色
 local function ColorCode(r, g, b)
     return ("|cff%02x%02x%02x"):format(

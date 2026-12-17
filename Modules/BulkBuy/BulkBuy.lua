@@ -15,6 +15,27 @@ local CONFIRM_KEY = "LEATRIXPLUSEXT_BULK_BUY_CONFIRM"
 
 local PANEL_WIDTH, PANEL_HEIGHT = 230, 134
 
+-- 箭袋/弹药包与弹药的对应关系（本服物品数据：箭袋 11/2、弹药包 11/3；
+-- 弹药 6/2 箭、6/3 子弹）
+local QUIVER_CLASS = (Enum and Enum.ItemClass and Enum.ItemClass.Quiver) or 11
+local PROJECTILE_CLASS = (Enum and Enum.ItemClass
+    and Enum.ItemClass.Projectile) or 6
+local QUIVER_SUBCLASS = (Enum and Enum.ItemQuiverSubclass
+    and Enum.ItemQuiverSubclass.Quiver) or 2
+local AMMO_POUCH_SUBCLASS = (Enum and Enum.ItemQuiverSubclass
+    and (Enum.ItemQuiverSubclass.Ammopouch
+        or Enum.ItemQuiverSubclass.AmmoPouch)) or 3
+local ARROW_SUBCLASS = (Enum and Enum.ItemProjectileSubclass
+    and Enum.ItemProjectileSubclass.Arrow) or 2
+local BULLET_SUBCLASS = (Enum and Enum.ItemProjectileSubclass
+    and Enum.ItemProjectileSubclass.Bullet) or 3
+
+-- 弹药子类 -> 能装它的容器子类
+local AMMO_BAG_SUBCLASS = {
+    [ARROW_SUBCLASS] = QUIVER_SUBCLASS,
+    [BULLET_SUBCLASS] = AMMO_POUCH_SUBCLASS,
+}
+
 -- ---------------------------------------------------------------------------
 -- 子设置
 -- ---------------------------------------------------------------------------
@@ -64,6 +85,61 @@ local function MerchantItemLink(index)
     if type(getter) ~= "function" then return nil end
     local ok, link = pcall(getter, index)
     if ok and type(link) == "string" then return link end
+    return nil
+end
+
+local function ItemInfoInstant(itemID)
+    local getter = (_G.C_Item and _G.C_Item.GetItemInfoInstant)
+        or _G.GetItemInfoInstant
+    if type(getter) ~= "function" then return nil end
+    local ok, itemId, _, _, _, _, classId, subclassId =
+        pcall(getter, itemID)
+    if not ok or itemId == nil then return nil end
+    return classId, subclassId
+end
+
+-- 已装备背包格里那件背包物品的 ID（背包本体，不是里面的东西）
+local function EquippedBagItemID(bag)
+    local toInventory = (_G.C_Container
+        and _G.C_Container.ContainerIDToInventoryID)
+        or _G.ContainerIDToInventoryID
+
+    if type(toInventory) ~= "function" then return nil end
+
+    local ok, invSlot = pcall(toInventory, bag)
+    if not ok or type(invSlot) ~= "number" or invSlot <= 0 then return nil end
+
+    if type(_G.GetInventoryItemID) == "function" then
+        local idOk, itemID = pcall(_G.GetInventoryItemID, "player", invSlot)
+        if idOk and type(itemID) == "number" and itemID > 0 then
+            return itemID
+        end
+    end
+
+    if type(_G.GetInventoryItemLink) == "function" then
+        local linkOk, link = pcall(_G.GetInventoryItemLink, "player", invSlot)
+        if linkOk and type(link) == "string" then
+            return tonumber(link:match("item:(%d+)"))
+        end
+    end
+    return nil
+end
+
+-- 找出能装这种弹药的已装备弹药袋，返回背包格位
+local function AmmoBagSlot(ammoSubclass)
+    local wanted = AMMO_BAG_SUBCLASS[ammoSubclass]
+    if not wanted then return nil end
+
+    local normal = tonumber(_G.NUM_BAG_SLOTS) or DEFAULT_BAG_SLOTS
+    for bag = 1, normal do
+        local bagItemID = EquippedBagItemID(bag)
+        if bagItemID then
+            local classId, subclassId = ItemInfoInstant(bagItemID)
+            if classId == QUIVER_CLASS and subclassId == wanted then
+                return bag
+            end
+        end
+    end
     return nil
 end
 
@@ -174,7 +250,8 @@ end
 
 -- 背包和材料包里还能放下多少个这种物品：空格按整组算，已有堆叠只补差额。
 -- 同时返回已经有多少个，供“一组”按钮先补满已有堆叠。
-local function BagCapacity(itemID, maxStack)
+-- onlyBag 有值时只算它指定的那一个背包（用于单算弹药袋容量）。
+local function BagCapacity(itemID, maxStack, onlyBag)
     maxStack = math.max(1, tonumber(maxStack) or 1)
     local fit = 0
     local owned = 0
@@ -191,24 +268,26 @@ local function BagCapacity(itemID, maxStack)
         modernEnabled = true
 
         for bag = 0, lastBag do
-            local canStore = true
-            if bag == reagentBag then
-                canStore = BagAcceptsItem(itemID)
-            end
-            local slots = container.GetContainerNumSlots and container.GetContainerNumSlots(bag) or 0
-            for slot = 1, slots do
-                local locationObject = location:CreateFromBagAndSlot(bag, slot)
-                if locationObject and item.DoesItemExist(locationObject) then
-                    if item.GetItemID(locationObject) == itemID then
-                        local info = container.GetContainerItemInfo(bag, slot)
-                        local count = info and tonumber(info.stackCount) or 0
-                        owned = owned + count
-                        if maxStack > count then
-                            fit = fit + (maxStack - count)
+            if not onlyBag or bag == onlyBag then
+                local canStore = true
+                if bag == reagentBag then
+                    canStore = BagAcceptsItem(itemID)
+                end
+                local slots = container.GetContainerNumSlots and container.GetContainerNumSlots(bag) or 0
+                for slot = 1, slots do
+                    local locationObject = location:CreateFromBagAndSlot(bag, slot)
+                    if locationObject and item.DoesItemExist(locationObject) then
+                        if item.GetItemID(locationObject) == itemID then
+                            local info = container.GetContainerItemInfo(bag, slot)
+                            local count = info and tonumber(info.stackCount) or 0
+                            owned = owned + count
+                            if maxStack > count then
+                                fit = fit + (maxStack - count)
+                            end
                         end
+                    elseif canStore then
+                        fit = fit + maxStack
                     end
-                elseif canStore then
-                    fit = fit + maxStack
                 end
             end
         end
@@ -223,26 +302,28 @@ local function BagCapacity(itemID, maxStack)
     owned = 0
     if type(_G.GetContainerItemInfo) ~= "function" then return 0, 0 end
     for bag = 0, lastBag do
-        local canStore = true
-        if bag == reagentBag then
-            canStore = BagAcceptsItem(itemID)
-        end
-        local getSlots = _G.GetContainerNumSlots
-        local slots = type(getSlots) == "function" and getSlots(bag) or 0
-        for slot = 1, slots do
-            local link = type(_G.GetContainerItemLink) == "function"
-                and _G.GetContainerItemLink(bag, slot) or nil
-            if link then
-                if tonumber(tostring(link):match("item:(%d+)")) == itemID then
-                    local _, count = _G.GetContainerItemInfo(bag, slot)
-                    count = tonumber(count) or 0
-                    owned = owned + count
-                    if maxStack > count then
-                        fit = fit + (maxStack - count)
+        if not onlyBag or bag == onlyBag then
+            local canStore = true
+            if bag == reagentBag then
+                canStore = BagAcceptsItem(itemID)
+            end
+            local getSlots = _G.GetContainerNumSlots
+            local slots = type(getSlots) == "function" and getSlots(bag) or 0
+            for slot = 1, slots do
+                local link = type(_G.GetContainerItemLink) == "function"
+                    and _G.GetContainerItemLink(bag, slot) or nil
+                if link then
+                    if tonumber(tostring(link):match("item:(%d+)")) == itemID then
+                        local _, count = _G.GetContainerItemInfo(bag, slot)
+                        count = tonumber(count) or 0
+                        owned = owned + count
+                        if maxStack > count then
+                            fit = fit + (maxStack - count)
+                        end
                     end
+                elseif canStore then
+                    fit = fit + maxStack
                 end
-            elseif canStore then
-                fit = fit + maxStack
             end
         end
     end
@@ -336,6 +417,19 @@ local function ComputeStackClick()
     local offset = (split - fill) % unit
     if offset == 0 then return split + unit end
     return split + (unit - offset)
+end
+
+-- “最多”按钮的分步数量：装备了匹配的弹药袋时，第一次只填满弹药袋，
+-- 第二次才计入所有背包。
+local function ComputeMaxClick()
+    local maxValue = math.max(0, tonumber(S.max) or 0)
+    local pouchFit = math.max(0, tonumber(S.pouchFit) or 0)
+    local split = math.floor(tonumber(S.split) or 0)
+
+    if pouchFit > 0 and pouchFit < maxValue and split ~= pouchFit then
+        return pouchFit
+    end
+    return maxValue
 end
 
 UpdateDisplay = function()
@@ -635,7 +729,7 @@ local function EnsureUI()
     ui.stackButton = stackButton
 
     local maxButton = MakeButton("最多", function()
-        SetSplit(S.max)
+        SetSplit(ComputeMaxClick())
     end)
     maxButton:SetPoint("BOTTOM", cancel, "TOP", 0, 2)
     maxButton:SetScript("OnEnter", function(self)
@@ -643,6 +737,10 @@ local function EnsureUI()
         GameTooltip:SetText("最多购买 - " .. tostring(math.floor(tonumber(S.max) or 0)), 1, 1, 1)
         AddTooltipLine("现金最多购买", tostring(math.floor(tonumber(S.afford) or 0)))
         AddTooltipLine("背包最多存放", tostring(math.floor(tonumber(S.fit) or 0)))
+        if (tonumber(S.pouchFit) or 0) > 0 then
+            AddTooltipLine("弹药袋最多存放", tostring(math.floor(S.pouchFit)))
+            AddTooltipLine("提示", "第一次点“最多”只填满弹药袋")
+        end
         if (tonumber(S.available) or -1) > 1 then
             AddTooltipLine("商人存货数量", tostring(math.floor(S.available)))
         end
@@ -788,6 +886,8 @@ local function BeginPurchase(itemButton)
     S.afford = 0
     S.owned = 0
     S.fill = 0
+    S.ammoBag = nil
+    S.pouchFit = 0
     S.stack = math.max(1, MerchantMaxStack(index))
 
     local isCurrencyLink = link:find("currency", 1, true) and true or false
@@ -805,6 +905,17 @@ local function BeginPurchase(itemButton)
         S.stack = math.max(1, MerchantMaxStack(index))
         S.fit, S.owned = BagCapacity(itemID, S.stack)
         S.fill = FillFromOwned(S.owned, S.stack)
+
+        -- 弹药：如果装备了能装这种弹药的箭袋/弹药包，
+        -- 单独算出把弹药袋填满需要多少，供“最多”分两步使用
+        local classId, subclassId = ItemInfoInstant(itemID)
+        if classId == PROJECTILE_CLASS then
+            local bagSlot = AmmoBagSlot(subclassId)
+            if bagSlot then
+                S.ammoBag = bagSlot
+                S.pouchFit = BagCapacity(itemID, S.stack, bagSlot)
+            end
+        end
     elseif isCurrencyLink then
         local currencyID = tonumber(link:match("currency:(%d+)"))
         if not currencyID then return false end
@@ -984,13 +1095,15 @@ local function BuildPanel(parent)
     hint:SetJustifyH("LEFT")
     hint:SetText("在商人购买页按住 Shift 左键点击物品，可以直接输入数量，"
         .. "也可以选择“一组”或“最多”。\n"
-        .. "“一组”按商人每组数量对齐，“最多”按金钱、背包空位和商人存货计算。")
+        .. "“一组”按商人每组数量对齐，“最多”按金钱、背包空位和商人存货计算。\n"
+        .. "装了弹药袋时，买匹配的弹药第一次点“最多”只填满弹药袋，第二次才计入所有背包。")
 end
 
 local MODULE_TIP = "在商人购买页按住 Shift 左键点击物品，可以一次购买超过一组。"
     .. "面板支持直接输入数量、“一组”按整组对齐，"
     .. "“最多”会按金钱、背包空位和商人存货算出上限。"
     .. "用替代货币出售的物品按整组购买。"
+    .. "\n\n装备了箭袋或弹药包时，购买匹配的弹药，第一次点“最多”只填满弹药袋，第二次才计入所有背包。"
     .. "\n\n一次购买超过一组时会先弹出确认，可在右侧齿轮里关闭。"
     .. "操作时按回车购买，按 Esc 关闭；方向键或左右按钮调整数量。"
 

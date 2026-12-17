@@ -716,6 +716,86 @@ local function GetModuleValue(module)
     return value and true or false
 end
 
+-- 功能依赖：模块可声明 dependencies = { "Questie", "RareScanner" }（插件目录名）。
+-- 依赖缺失时只改变已勾选复选框的外观并补充提示，不修改 DB 里的开启状态；
+-- 依赖缺失期间模块按关闭处理（onToggle 收到 false，运行逻辑不执行），
+-- 依赖加载后自动按保存的勾选状态生效。
+local function GetMissingDependencies(module)
+    local dependencies = module.dependencies
+    if type(dependencies) == "function" then
+        local ok, result = pcall(dependencies)
+        dependencies = ok and result or nil
+    end
+    local missing = {}
+    if type(dependencies) ~= "table" then return missing end
+    for _, name in ipairs(dependencies) do
+        if type(name) == "string" and name ~= "" and not AddonIsLoaded(name) then
+            missing[#missing + 1] = name
+        end
+    end
+    return missing
+end
+
+local function UpdateModuleDependency(module, notify)
+    local missing = GetMissingDependencies(module)
+    module.missingDependencies = #missing > 0 and missing or nil
+
+    -- 依赖缺失时功能不生效：保存的开关不变，实际运行状态按关闭处理
+    local active = GetModuleValue(module) and module.missingDependencies == nil
+    local previous = module.activeState
+    module.activeState = active
+
+    local checkbox = module.checkbox
+    if checkbox then
+        local checked = false
+        if checkbox.GetChecked then
+            local ok, value = pcall(checkbox.GetChecked, checkbox)
+            checked = ok and value and true or false
+        end
+
+        -- 与 Leatrix 的禁用态一致：仅用灰色勾号表示依赖缺失，复选框仍可点击
+        local checkedTexture
+        if checkbox.GetCheckedTexture then
+            local ok, texture = pcall(checkbox.GetCheckedTexture, checkbox)
+            if ok then checkedTexture = texture end
+        end
+        if checkedTexture then
+            if module.missingDependencies and checked then
+                pcall(checkedTexture.SetDesaturated, checkedTexture, true)
+                pcall(checkedTexture.SetVertexColor, checkedTexture, 0.65, 0.65, 0.65, 1)
+            else
+                pcall(checkedTexture.SetDesaturated, checkedTexture, false)
+                pcall(checkedTexture.SetVertexColor, checkedTexture, 1, 1, 1, 1)
+            end
+        end
+    end
+
+    -- 依赖在运行中加载/卸载时，只在生效状态真正变化时通知模块
+    if notify and previous ~= nil and previous ~= active then
+        if module.onToggle then pcall(module.onToggle, active) end
+    end
+    return active
+end
+
+local function RefreshModuleDependencies()
+    for _, module in ipairs(extensionModules) do
+        UpdateModuleDependency(module, true)
+    end
+end
+
+local function ModuleTooltipText(module)
+    local base = module.tip or module.label or module.title or module.key
+    local text = ResolveTipText(base) or ""
+    local missing = GetMissingDependencies(module)
+    if #missing > 0 then
+        if text ~= "" then text = text .. "\n\n" end
+        text = text .. "|cff9d9d9d缺少依赖插件："
+            .. table.concat(missing, "、")
+            .. "（勾选状态已保留，启用依赖后会生效）|r"
+    end
+    return text
+end
+
 -- 齿轮状态：默认与官方 LockOption 一致（选项关闭时禁用并变暗）；
 -- gearRequiresDebug 的模块（调试专用入口）改为跟随「调试控制台」开关：
 -- 调试关闭时隐藏齿轮，调试开启时才显示并解锁。
@@ -744,6 +824,7 @@ local function SetModuleValue(module, value)
     value = value and true or false
     DB[module.key] = value
     if module.checkbox then module.checkbox:SetChecked(value) end
+    UpdateModuleDependency(module)
     UpdateGearLock(module)
 
     -- 调试开关会影响其他模块的齿轮入口；关闭调试时同时关掉调试专用页面
@@ -758,7 +839,7 @@ local function SetModuleValue(module, value)
         end
     end
 
-    if module.onToggle then pcall(module.onToggle, value) end
+    if module.onToggle then pcall(module.onToggle, module.activeState and true or false) end
 end
 
 -- 官方 CfgBtn：齿轮是复选框的子控件，紧贴文字右侧，悬停提示锚定主面板
@@ -986,6 +1067,16 @@ local function FindModule(key)
     end
 end
 
+-- 模块的实际生效状态：保存为开启且依赖全部可用。
+-- 供模块自己的事件/启动逻辑判断，避免置灰期间仍执行功能。
+local function IsModuleActive(key)
+    local module = FindModule(key)
+    if not module then return false end
+    return GetModuleValue(module) and #GetMissingDependencies(module) == 0
+end
+ns.IsModuleActive = IsModuleActive
+if ns.Utils then ns.Utils.IsModuleActive = IsModuleActive end
+
 local RefreshModuleLayout
 
 -- 模块入口可见性：默认显示；模块提供 isVisible 时按它的结果显示/隐藏整行
@@ -1081,12 +1172,16 @@ local function BuildModuleRow(parent, module, x, y)
     local enabled = GetModuleValue(module)
     checkbox:SetChecked(enabled)
 
-    -- 复选框提示（官方每个复选框都有提示）
-    AssignTooltip(checkbox, module.tip or module.label or module.title or module.key, parent)
+    -- 复选框提示（官方每个复选框都有提示）；依赖缺失时在提示末尾追加缺少的插件
+    AssignTooltip(checkbox, function()
+        return ModuleTooltipText(module)
+    end, parent)
 
     checkbox:SetScript("OnClick", function(self)
         SetModuleValue(module, self:GetChecked() and true or false)
     end)
+
+    UpdateModuleDependency(module)
 
     if module.buildPanel then
         module.gear = CreateGear(checkbox, label, function()
@@ -1095,7 +1190,8 @@ local function BuildModuleRow(parent, module, x, y)
         UpdateGearLock(module)
     end
 
-    if module.onToggle then pcall(module.onToggle, enabled) end
+    -- 依赖缺失时按关闭通知模块，功能逻辑不执行；保存的勾选状态保持不变
+    if module.onToggle then pcall(module.onToggle, module.activeState and true or false) end
 
     -- 入口默认显示；调试控制台等模块可自行决定是否隐藏
     UpdateModuleVisibility(module)
@@ -1114,8 +1210,8 @@ local MODULE_GROUPS = {
         { "任务",       { "questFocusOnKill", "quest2RareScanner", "nameplateQuestProgress",
                           "questItemCleanup" } },
         { "组队",       { "lfgWhere", "lfgFilter" } },
-        { "拾取与物品", { "speedyAutoLoot", "autoOpen", "itemMarks", "showItemLevel",
-                          "groupLootCounts", "bulkBuy" } },
+        { "拾取与物品", { "speedyAutoLoot", "autoOpen", "itemMarks", "autoSellBound",
+                          "showItemLevel", "groupLootCounts", "bulkBuy" } },
     },
     B = {
         { "战斗与画面", { "questItemHighlight", "xpBarText", "nameplateDistance",
@@ -2014,6 +2110,7 @@ end
 
 frame:SetScript("OnEvent", function(_, event, addon)
     if event == "ADDON_LOADED" then
+        RefreshModuleDependencies()
         if addon == "Leatrix_Plus" then
             TryInitialize(true)
             C_Timer.After(1, ApplySystemTotemBar)
@@ -2034,6 +2131,7 @@ frame:SetScript("OnEvent", function(_, event, addon)
         end
     elseif event == "PLAYER_LOGIN" then
         TryInitialize(false)
+        RefreshModuleDependencies()
         C_Timer.After(2, function()
             if not TryInitialize(true) and not initMessageShown then
                 initMessageShown = true

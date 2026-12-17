@@ -670,6 +670,7 @@ NS.RegisterModule({
     tip = "在 Questie 的姓名板任务图标后面显示目标进度："
         .. "击杀目标显示 6/10，掉落目标显示 6/10、物品名称和掉落概率。"
         .. "\n\n需要安装 Questie，并在 Questie 设置里开启姓名板任务目标图标。",
+    dependencies = { "Questie" },
     default = DEFAULT,
     onToggle = function(value)
         if value then
