@@ -971,6 +971,7 @@ function QM:CreateRing()
     locker:SetPoint("CENTER", UIParent, "CENTER", -10000, -10000)
     locker.Icon:SetTexture(nil)
     self.targetLocker = locker
+    self.unitLockers = {}
 
     -- 直接执行效果用的隐藏按钮：和标记环的按钮一样，动作在创建时就固定下来，
     -- 双击时只做「移到光标下 + 显示 + 启用鼠标」，不再临时改属性。
@@ -1717,6 +1718,36 @@ function QM:PrepareEffect(effect, x, y, unit)
     end
 end
 
+-- 用安全按钮把指定单位锁成目标。
+-- 不能直接调用受保护的 TargetUnit（会触发 ADDON_ACTION_FORBIDDEN），
+-- 所以像 mouseover 一样，为具体单位准备一个固定 /target 宏的隐藏安全按钮。
+function QM:LockTarget(unit)
+    if type(unit) ~= "string" or unit == "" then return false end
+    if type(_G.UnitExists) == "function" then
+        local ok, exists = pcall(_G.UnitExists, unit)
+        if not ok or not exists then return false end
+    end
+    if unit == "target" then return true end
+    if unit == "mouseover" then
+        if not self.targetLocker then return false end
+        return pcall(self.targetLocker.Click, self.targetLocker)
+    end
+    if inCombat() then return false end
+    -- 单位 token 只允许字母数字，避免把异常内容带进宏文本
+    if #unit > 32 or not unit:match("^[%a][%w]*$") then return false end
+    self.unitLockers = self.unitLockers or {}
+    local locker = self.unitLockers[unit]
+    if not locker then
+        locker = createSecureButton(UIParent, 1, 21)
+        if not locker then return false end
+        SetMacroAction(locker, "/target " .. unit)
+        locker:SetPoint("CENTER", UIParent, "CENTER", -10000, -10000)
+        locker.Icon:SetTexture(nil)
+        self.unitLockers[unit] = locker
+    end
+    return pcall(locker.Click, locker)
+end
+
 -- 第一次抬起：把准备好的按钮启用，给第二次物理点击一个落在按钮上的机会
 function QM:EnableArmedButton()
     if not self.armedEffect then return end
@@ -1735,19 +1766,8 @@ function QM:EnableArmedButton()
 
     -- 趁按钮还没启用鼠标时先锁目标（此时 mouseover 仍指向世界单位）。
     -- 双击单位框体时已知具体单位，优先直接锁它，避免 mouseover 被其他框体抢走。
-    local locked = false
-    if self.pendingUnit and type(_G.TargetUnit) == "function" then
-        local ok, exists = pcall(UnitExists, self.pendingUnit)
-        if ok and exists then
-            locked = pcall(_G.TargetUnit, self.pendingUnit)
-        end
-    end
-    if not locked then
-        local okUnit, onUnit = pcall(UnitExists, "mouseover")
-        if okUnit and onUnit and self.targetLocker then
-            pcall(self.targetLocker.Click, self.targetLocker)
-        end
-    end
+    local locked = self.pendingUnit and self:LockTarget(self.pendingUnit)
+    if not locked then self:LockTarget("mouseover") end
 
     self.armedX, self.armedY = x, y
     local anchor = self.directAnchor
@@ -1776,19 +1796,8 @@ function QM:RunSingleClick(pending)
     end
 
     -- 锁目标：框体点击直接锁那个单位；世界点击沿用 mouseover
-    local locked = false
-    if pending.unit and pending.unit ~= "mouseover" and type(_G.TargetUnit) == "function" then
-        local ok, exists = pcall(UnitExists, pending.unit)
-        if ok and exists then
-            locked = pcall(_G.TargetUnit, pending.unit)
-        end
-    end
-    if not locked then
-        local ok, onUnit = pcall(UnitExists, "mouseover")
-        if ok and onUnit and self.targetLocker then
-            pcall(self.targetLocker.Click, self.targetLocker)
-        end
-    end
+    local locked = pending.unit and self:LockTarget(pending.unit)
+    if not locked then self:LockTarget("mouseover") end
 
     if effect.ring then
         self:ShowRing("unit", pending.x, pending.y)
@@ -1881,20 +1890,14 @@ function QM:HandleMouseDown(button, unit)
             elseif buttonWidget and not self.buttonEnabled then
                 -- 按钮没启用（例如拖动判定没通过）：只能程序化补发一次。
                 -- 按钮已经启用时不再补发，避免抢在按钮的硬件点击前面把它收掉。
-                if self.pendingUnit and type(_G.TargetUnit) == "function" then
-                    pcall(_G.TargetUnit, self.pendingUnit)
-                end
+                if self.pendingUnit then self:LockTarget(self.pendingUnit) end
                 pcall(buttonWidget.Click, buttonWidget)
                 self:DisarmPing()
             end
         elseif onUnit then
             if effect and effect.ring and self:CreateRing() then
                 -- 点环上按钮前先把双击时的单位锁成 target
-                if unit ~= "mouseover" and type(_G.TargetUnit) == "function" then
-                    pcall(_G.TargetUnit, unit)
-                elseif self.targetLocker then
-                    pcall(self.targetLocker.Click, self.targetLocker)
-                end
+                self:LockTarget(unit)
                 self.pendingOpen = { mode = "unit", x = x, y = y, at = now }
             end
         elseif slotEffect ~= DISABLED_EFFECT and InGroupOrRaid() and self:CreateRing() then

@@ -1211,7 +1211,7 @@ local MODULE_GROUPS = {
                           "questItemCleanup" } },
         { "组队",       { "lfgWhere", "lfgFilter" } },
         { "拾取与物品", { "speedyAutoLoot", "autoOpen", "itemMarks", "autoSellBound",
-                          "showItemLevel", "groupLootCounts", "bulkBuy" } },
+                          "showItemLevel", "ammoBagCount", "groupLootCounts", "bulkBuy" } },
     },
     B = {
         { "战斗与画面", { "questItemHighlight", "xpBarText", "nameplateDistance",
